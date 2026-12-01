@@ -1,122 +1,168 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { MainLayout } from './components/layout/MainLayout';
+import {
+  AsignacionesAdmin,
+  AuthProvider,
+  LoginPage,
+  ProtectedRoute,
+  useAuth,
+  UsuariosPage,
+} from './modules/auth-usuarios';
 
-function App() {
-  const [count, setCount] = useState(0)
+function DashboardInicio() {
+  const { usuario, rolNombre, edificiosAsignados } = useAuth();
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+    <div className="mx-auto max-w-5xl space-y-6">
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+        <h1 className="text-2xl font-bold text-slate-900">
+          Bienvenido, {usuario?.nombre} {usuario?.apellidos}
+        </h1>
+        <p className="mt-1 text-sm text-slate-500">
+          Rol activo: <span className="font-semibold text-slate-800">{rolNombre}</span>
+        </p>
+        {edificiosAsignados.length > 0 && (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {edificiosAsignados.map((ed) => (
+              <span
+                key={ed.edificioId}
+                className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700"
+              >
+                {ed.clave ? `${ed.clave} - ` : ''}
+                {ed.nombre}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
-export default App
+function ModuloEnConstruccion({ titulo }: { titulo: string }) {
+  return (
+    <div className="mx-auto max-w-3xl rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
+      <h2 className="text-lg font-semibold text-slate-900">{titulo}</h2>
+      <p className="mt-1 text-sm text-slate-500">
+        Módulo en desarrollo. La ruta ya está protegida por rol y permisos.
+      </p>
+    </div>
+  );
+}
+
+function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+
+          {/* Rutas protegidas dentro del MainLayout */}
+          <Route
+            element={
+              <ProtectedRoute>
+                <MainLayout />
+              </ProtectedRoute>
+            }
+          >
+            <Route index element={<DashboardInicio />} />
+
+            <Route
+              path="usuarios"
+              element={
+                <ProtectedRoute requiredPermissions="usuarios">
+                  <UsuariosPage />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="asignaciones"
+              element={
+                <ProtectedRoute requiredPermissions="asignaciones">
+                  <AsignacionesAdmin />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="catalogos"
+              element={
+                <ProtectedRoute requiredPermissions="catalogos">
+                  <ModuloEnConstruccion titulo="Catálogos y Estructura" />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="inventario"
+              element={
+                <ProtectedRoute requiredPermissions="inventario">
+                  <ModuloEnConstruccion titulo="Inventario de Bienes" />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="escaner"
+              element={
+                <ProtectedRoute requiredPermissions="escaner">
+                  <ModuloEnConstruccion titulo="Escáner QR / NFC" />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="resguardos"
+              element={
+                <ProtectedRoute requiredPermissions="resguardos">
+                  <ModuloEnConstruccion titulo="Resguardos y Movimientos" />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="prestamos"
+              element={
+                <ProtectedRoute requiredPermissions="prestamos">
+                  <ModuloEnConstruccion titulo="Préstamos" />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="reportes"
+              element={
+                <ProtectedRoute requiredPermissions="reportes">
+                  <ModuloEnConstruccion titulo="Documentos y Reportes" />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="notificaciones"
+              element={
+                <ProtectedRoute requiredPermissions="notificaciones">
+                  <ModuloEnConstruccion titulo="Notificaciones" />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="auditoria"
+              element={
+                <ProtectedRoute requiredPermissions="auditoria">
+                  <ModuloEnConstruccion titulo="Auditoría" />
+                </ProtectedRoute>
+              }
+            />
+          </Route>
+
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </AuthProvider>
+    </BrowserRouter>
+  );
+}
+
+export default App;
