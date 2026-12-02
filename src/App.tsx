@@ -8,6 +8,7 @@ import {
   useAuth,
   UsuariosPage,
 } from './modules/auth-usuarios';
+import { CatalogosPage, EstructuraFisicaPage } from './modules/catalogos-estructura';
 
 function DashboardInicio() {
   const { usuario, rolNombre, edificiosAsignados } = useAuth();
@@ -86,10 +87,21 @@ function App() {
             />
 
             <Route
+              path="estructura-fisica"
+              element={
+                <ProtectedRoute requiredPermissions={['adscripciones', 'edificios_espacios']}>
+                  <EstructuraFisicaPage />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
               path="catalogos"
               element={
-                <ProtectedRoute requiredPermissions="catalogos">
-                  <ModuloEnConstruccion titulo="Catálogos y Estructura" />
+                <ProtectedRoute
+                  requiredPermissions={['series_familias_articulos', 'marcas_modelos_tipos']}
+                >
+                  <CatalogosPage />
                 </ProtectedRoute>
               }
             />

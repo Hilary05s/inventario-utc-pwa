@@ -24,7 +24,7 @@ interface MenuItem {
   label: string;
   to: string;
   icon: LucideIcon;
-  permission: string;
+  permission: string | string[];
   end?: boolean;
 }
 
@@ -49,10 +49,16 @@ const MENU_ITEMS: MenuItem[] = [
     permission: 'asignaciones',
   },
   {
-    label: 'Catálogos y Estructura',
+    label: 'Estructura Física',
+    to: '/estructura-fisica',
+    icon: Building2,
+    permission: ['adscripciones', 'edificios_espacios'],
+  },
+  {
+    label: 'Catálogos de Bienes',
     to: '/catalogos',
     icon: FolderTree,
-    permission: 'catalogos',
+    permission: ['series_familias_articulos', 'marcas_modelos_tipos'],
   },
   {
     label: 'Inventario',
