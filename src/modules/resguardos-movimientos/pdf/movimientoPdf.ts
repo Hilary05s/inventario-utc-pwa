@@ -41,7 +41,7 @@ export async function generarMovimientoPdf(m: MovimientoVista): Promise<void> {
     { etiqueta: 'Espacio de destino', valor: textoODash(m.destinoTexto), completo: true },
     { etiqueta: 'Usuario relacionado', valor: textoODash(m.usuarioNombre) },
     {
-      etiqueta: 'Responsable actual del bien',
+      etiqueta: 'Responsable del bien',
       valor: textoODash(m.bienResponsableNombre),
     },
     { etiqueta: 'Motivo', valor: textoODash(m.motivo), completo: true },

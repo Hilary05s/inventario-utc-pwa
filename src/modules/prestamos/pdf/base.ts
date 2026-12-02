@@ -45,7 +45,7 @@ export async function cargarLibrerias(): Promise<Libreria> {
 }
 
 export function crearDocumento(lib: Libreria): jsPDF {
-  return new lib.jsPDF({ unit: 'mm', format: 'letter' });
+  return new lib.jsPDF({ unit: 'mm', format: 'letter', compress: true });
 }
 
 export function fechaEmision(): string {

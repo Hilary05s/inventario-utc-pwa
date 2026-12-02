@@ -18,6 +18,7 @@ import type {
   MotivoMovimiento,
   PrestamoVista,
 } from '../types';
+import { etiquetaCondicion } from '../utils';
 
 interface EstadoBien {
   espacioId: number | null;
@@ -718,15 +719,119 @@ export async function cancelarPrestamo(p: PrestamoVista, motivo: string): Promis
   }
 }
 
-/** Guarda como "vencido" los préstamos activos cuya fecha estimada ya pasó. Devuelve cuántos se marcaron. */
-export async function marcarVencidos(prestamoIds: number[]): Promise<number> {
-  if (prestamoIds.length === 0) return 0;
+/**
+ * Guarda como "vencido" los préstamos activos cuya fecha estimada ya pasó y avisa a los
+ * involucrados. Devuelve cuántos se marcaron y las advertencias (por ejemplo, si no se
+ * pudieron crear las notificaciones: el cambio de estado ya quedó hecho y no se deshace).
+ */
+export async function marcarVencidos(
+  prestamos: PrestamoVista[],
+  usuarios: FilaUsuario[],
+  actorId: number | null,
+): Promise<{ marcados: number; advertencias: string[] }> {
+  if (prestamos.length === 0) return { marcados: 0, advertencias: [] };
   const { data, error } = await supabase
     .from('prestamos')
     .update({ estado: 'vencido' })
-    .in('id', prestamoIds)
+    .in('id', prestamos.map((p) => p.id))
     .eq('estado', 'activo')
     .select('id');
   if (error) throw new Error(traducir(error));
-  return data?.length ?? 0;
+
+  // Solo se avisa de los que realmente se marcaron (otra persona pudo cambiarlos antes)
+  const idsMarcados = new Set((data ?? []).map((f: { id: number }) => f.id));
+  const marcados = prestamos.filter((p) => idsMarcados.has(p.id));
+  const advertencias: string[] = [];
+  for (const p of marcados) {
+    advertencias.push(...(await avisarVencido(p, usuarios, actorId)));
+  }
+  return { marcados: marcados.length, advertencias: [...new Set(advertencias)] };
+}
+
+// ---------------------------------------------------------------------------
+// NOTIFICACIONES DE DEVOLUCIÓN Y VENCIDO
+// ---------------------------------------------------------------------------
+// Destinatarios (se evita avisarle a quien hizo la acción, y nadie recibe dos veces):
+//   devuelto: secretaria y administrador; en entre profesores, también el profesor
+//             responsable del bien (el dueño del resguardo).
+//   vencido:  secretaria, administrador y el solicitante; en entre profesores, también
+//             el profesor responsable del bien.
+// Las notificaciones son informativas: si fallan, la operación ya quedó hecha.
+
+function idsConRol(usuarios: FilaUsuario[], roles: string[]): number[] {
+  return usuarios
+    .filter((u) => u.activo !== false && roles.includes(u.roles?.nombre ?? ''))
+    .map((u) => u.id);
+}
+
+async function insertarAvisos(
+  prestamoId: number,
+  destinatarios: number[],
+  actorId: number | null,
+  tipo: 'prestamo_devuelto' | 'prestamo_vencido',
+  titulo: string,
+  mensaje: string,
+): Promise<string[]> {
+  const ids = [...new Set(destinatarios)].filter((id) => id !== actorId);
+  if (ids.length === 0) return [];
+  const { error } = await supabase.from('notificaciones').insert(
+    ids.map((destinatarioId) => ({
+      prestamo_id: prestamoId,
+      destinatario_id: destinatarioId,
+      tipo,
+      titulo,
+      mensaje,
+    })),
+  );
+  return error ? [`No se pudieron crear las notificaciones: ${traducir(error)}`] : [];
+}
+
+function nombresBienes(p: PrestamoVista): string {
+  return p.bienes.map((b) => b.descripcion).join(', ');
+}
+
+/** Avisa que un préstamo fue devuelto. `condiciones` es la condición de retorno por cada línea del préstamo. */
+export async function avisarDevolucion(
+  p: PrestamoVista,
+  usuarios: FilaUsuario[],
+  actorId: number | null,
+  condiciones: Record<number, CondicionBien>,
+): Promise<string[]> {
+  const destinatarios = idsConRol(usuarios, ['secretaria', 'administrador']);
+  if (p.tipo === 'entre_profesores' && p.receptorId !== null) destinatarios.push(p.receptorId);
+
+  const retorno = p.bienes
+    .map((b) => `${b.descripcion}: ${etiquetaCondicion(condiciones[b.id] ?? null)}`)
+    .join('; ');
+  const hoy = fechaLegible(new Date().toLocaleDateString('en-CA'));
+  return insertarAvisos(
+    p.id,
+    destinatarios,
+    actorId,
+    'prestamo_devuelto',
+    `Préstamo ${p.folio} devuelto`,
+    `El préstamo ${p.folio} de ${p.solicitanteNombre} fue devuelto el ${hoy} a ${p.origenTexto}. ` +
+      `Condición de retorno: ${retorno}.`,
+  );
+}
+
+/** Avisa que un préstamo pasó a vencido. */
+async function avisarVencido(
+  p: PrestamoVista,
+  usuarios: FilaUsuario[],
+  actorId: number | null,
+): Promise<string[]> {
+  const destinatarios = [...idsConRol(usuarios, ['secretaria', 'administrador']), p.solicitanteId];
+  if (p.tipo === 'entre_profesores' && p.receptorId !== null) destinatarios.push(p.receptorId);
+
+  return insertarAvisos(
+    p.id,
+    destinatarios,
+    actorId,
+    'prestamo_vencido',
+    `Préstamo ${p.folio} vencido`,
+    `El préstamo ${p.folio} (${nombresBienes(p)}), a nombre de ${p.solicitanteNombre}, ` +
+      `debía devolverse el ${fechaLegible(p.fechaDevolucionEst)} y sigue sin devolverse. ` +
+      `Destino: ${p.destinoTexto}.`,
+  );
 }

@@ -253,7 +253,10 @@ export function ResguardosPage({
         <SelectorUsuarioPrueba
           usuarios={usuariosActivos}
           valor={usuarioActual?.id ?? null}
-          onCambiar={onUsuarioSimuladoChange}
+          onCambiar={(id) => {
+                onUsuarioSimuladoChange(id);
+                setAviso(null);
+              }}
         />
       )}
 

@@ -21,6 +21,7 @@ import { usePrestamos } from '../hooks/usePrestamos';
 import { generarDevolucionPdf, generarPrestamoPdf } from '../pdf/prestamoPdf';
 import {
   activarPrestamo,
+  avisarDevolucion,
   avisarFormatoSecretaria,
   cancelarPrestamo,
   crearPrestamoAdministrativo,
@@ -207,8 +208,11 @@ export function PrestamosPage({ usuarioRealId }: Props = {}) {
   const marcarComoVencidos = async () => {
     setMarcando(true);
     try {
-      const n = await marcarVencidos(porMarcar.map((p) => p.id));
-      terminar(`${n} ${n === 1 ? 'préstamo marcado' : 'préstamos marcados'} como vencido.`);
+      const r = await marcarVencidos(porMarcar, datos?.usuarios ?? [], usuarioActual?.id ?? null);
+      terminar(
+        `${r.marcados} ${r.marcados === 1 ? 'préstamo marcado' : 'préstamos marcados'} como vencido.`,
+        r.advertencias,
+      );
     } catch (e) {
       setAviso({
         tipo: 'error',
@@ -303,7 +307,10 @@ export function PrestamosPage({ usuarioRealId }: Props = {}) {
         <SelectorUsuarioPrueba
           usuarios={usuariosActivos}
           valor={usuarioActual?.id ?? null}
-          onCambiar={setUsuarioSimuladoId}
+          onCambiar={(id) => {
+                setUsuarioSimuladoId(id);
+                setAviso(null);
+              }}
         />
       )}
 
@@ -459,7 +466,7 @@ export function PrestamosPage({ usuarioRealId }: Props = {}) {
                 {filas.map((p) => (
                   <tr key={p.id} className="align-top hover:bg-slate-50">
                     <td className="px-4 py-3">
-                      <p className="font-medium text-slate-900">{p.folio}</p>
+                      <p className="whitespace-nowrap font-medium text-slate-900">{p.folio}</p>
                       <div className="mt-1">
                         <InsigniaTipo tipo={p.tipo} />
                       </div>
@@ -635,6 +642,15 @@ export function PrestamosPage({ usuarioRealId }: Props = {}) {
               datos.espacios,
               condiciones,
               observaciones,
+            );
+            // Avisar a secretaría, administración y (entre profesores) al dueño del bien
+            advertencias.push(
+              ...(await avisarDevolucion(
+                prestamoModal,
+                datos.usuarios,
+                usuarioActual?.id ?? null,
+                condiciones,
+              )),
             );
             terminar(`Devolución del préstamo ${prestamoModal.folio} registrada.`, advertencias);
           }}
