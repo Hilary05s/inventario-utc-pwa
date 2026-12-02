@@ -1,7 +1,9 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   AlertTriangle,
+  Check,
   Eye,
+  Plus,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -9,14 +11,40 @@ import {
   X,
 } from 'lucide-react';
 import { InsigniaEstado, InsigniaTipo } from '../components/Insignias';
+import { ModalConfirmar } from '../components/ModalConfirmar';
+import { ModalDevolucion } from '../components/ModalDevolucion';
+import { ModalNuevoPrestamo } from '../components/ModalNuevoPrestamo';
+import { ModalSolicitudProfesor } from '../components/ModalSolicitudProfesor';
 import { PrestamoDetalle } from '../components/PrestamoDetalle';
 import { SelectorUsuarioPrueba } from '../components/SelectorUsuarioPrueba';
 import { usePrestamos } from '../hooks/usePrestamos';
-import { obtenerPermisosPrestamos, prestamosVisibles } from '../services/prestamosService';
+import { generarDevolucionPdf, generarPrestamoPdf } from '../pdf/prestamoPdf';
+import {
+  activarPrestamo,
+  avisarFormatoSecretaria,
+  cancelarPrestamo,
+  crearPrestamoAdministrativo,
+  crearSolicitudEntreProfesores,
+  marcarVencidos,
+  registrarDevolucion,
+} from '../services/prestamosEscritura';
+import {
+  bienesDisponiblesParaPrestamo,
+  obtenerPermisosPrestamos,
+  prestamosVisibles,
+  puedeGestionarTipo,
+} from '../services/prestamosService';
 import type { EstadoPrestamo, TipoPrestamo } from '../types';
 import { ETIQUETA_ESTADO, formatearFechaSola, normalizar } from '../utils';
 
 type FiltroEstado = 'todos' | EstadoPrestamo;
+type ModalActivo =
+  | { tipo: 'nuevo' }
+  | { tipo: 'solicitar' }
+  | { tipo: 'activar'; id: number }
+  | { tipo: 'devolver'; id: number }
+  | { tipo: 'cancelar'; id: number };
+type Aviso = { tipo: 'exito' | 'advertencia' | 'error'; texto: string };
 
 const PESTANAS: { valor: FiltroEstado; etiqueta: string }[] = [
   { valor: 'todos', etiqueta: 'Todos' },
@@ -47,7 +75,15 @@ function useEnLinea() {
   );
 }
 
-export function PrestamosPage() {
+interface Props {
+  /**
+   * Usuario del login real. Si se pasa (aunque sea null), se ignora el modo de prueba
+   * y el selector no aparece. Si no se pasa, todo funciona como antes.
+   */
+  usuarioRealId?: number | null;
+}
+
+export function PrestamosPage({ usuarioRealId }: Props = {}) {
   const { datos, prestamos, cargando, error, recargar } = usePrestamos();
   const enLinea = useEnLinea();
 
@@ -55,6 +91,10 @@ export function PrestamosPage() {
   const [estado, setEstado] = useState<FiltroEstado>('todos');
   const [tipo, setTipo] = useState<'' | TipoPrestamo>('');
   const [seleccionadoId, setSeleccionadoId] = useState<number | null>(null);
+  const [modal, setModal] = useState<ModalActivo | null>(null);
+  const [aviso, setAviso] = useState<Aviso | null>(null);
+  const [marcando, setMarcando] = useState(false);
+  const [generandoPdf, setGenerandoPdf] = useState(false);
 
   // TEMPORAL: usuario con el que se prueba mientras no exista el login
   const [usuarioSimuladoId, setUsuarioSimuladoId] = useState<number | null>(null);
@@ -63,11 +103,15 @@ export function PrestamosPage() {
     () => datos?.usuarios.filter((u) => u.activo !== false) ?? [],
     [datos],
   );
-  const usuarioActual =
-    usuariosActivos.find((u) => u.id === usuarioSimuladoId) ??
-    usuariosActivos.find((u) => u.roles?.nombre === 'secretaria') ??
-    usuariosActivos[0] ??
-    null;
+  // Con login real (usuarioRealId definido) NO hay respaldo: si el usuario no aparece
+  // entre los activos, no tiene acceso. El respaldo (secretaria) es solo del modo de prueba.
+  const conLogin = usuarioRealId !== undefined;
+  const usuarioActual = conLogin
+    ? (usuariosActivos.find((u) => u.id === usuarioRealId) ?? null)
+    : (usuariosActivos.find((u) => u.id === usuarioSimuladoId) ??
+      usuariosActivos.find((u) => u.roles?.nombre === 'secretaria') ??
+      usuariosActivos[0] ??
+      null);
   const permisos = obtenerPermisosPrestamos(usuarioActual);
   const sinAcceso = permisos.entreProfesores === 'ninguno' && !permisos.administrativos;
 
@@ -115,6 +159,65 @@ export function PrestamosPage() {
   };
 
   const seleccionado = visibles.find((p) => p.id === seleccionadoId) ?? null;
+  const prestamoModal =
+    modal && modal.tipo !== 'nuevo' && modal.tipo !== 'solicitar'
+      ? (visibles.find((p) => p.id === modal.id) ?? null)
+      : null;
+  const disponibles = useMemo(
+    () => (datos ? bienesDisponiblesParaPrestamo(datos, prestamos) : []),
+    [datos, prestamos],
+  );
+  // Préstamos que la base aún guarda como "activo" pero ya pasaron su fecha estimada
+  const porMarcar = useMemo(() => {
+    const permisosActuales = obtenerPermisosPrestamos(usuarioActual);
+    return visibles.filter(
+      (p) =>
+        p.estado === 'activo' &&
+        p.estadoEfectivo === 'vencido' &&
+        puedeGestionarTipo(permisosActuales, p.tipo),
+    );
+  }, [visibles, usuarioActual]);
+
+  // Al terminar una operación: cerrar ventanas, avisar y volver a cargar desde Supabase
+  const terminar = (texto: string, advertencias: string[] = []) => {
+    setModal(null);
+    setSeleccionadoId(null);
+    setAviso({
+      tipo: advertencias.length > 0 ? 'advertencia' : 'exito',
+      texto: [texto, ...advertencias].join(' '),
+    });
+    recargar();
+  };
+
+  // Genera y descarga un PDF (no necesita internet: las librerías ya vienen en la app)
+  const descargarPdf = async (generar: () => Promise<void>) => {
+    setGenerandoPdf(true);
+    try {
+      await generar();
+    } catch (e) {
+      setAviso({
+        tipo: 'error',
+        texto: `No se pudo generar el PDF: ${e instanceof Error ? e.message : 'error desconocido'}`,
+      });
+    } finally {
+      setGenerandoPdf(false);
+    }
+  };
+
+  const marcarComoVencidos = async () => {
+    setMarcando(true);
+    try {
+      const n = await marcarVencidos(porMarcar.map((p) => p.id));
+      terminar(`${n} ${n === 1 ? 'préstamo marcado' : 'préstamos marcados'} como vencido.`);
+    } catch (e) {
+      setAviso({
+        tipo: 'error',
+        texto: `No se pudieron marcar los vencidos: ${e instanceof Error ? e.message : 'error desconocido'}`,
+      });
+    } finally {
+      setMarcando(false);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
@@ -126,16 +229,65 @@ export function PrestamosPage() {
             Consulta de préstamos administrativos y entre profesores.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={recargar}
-          disabled={cargando || !enLinea}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <RefreshCw className={`h-4 w-4 ${cargando ? 'animate-spin' : ''}`} />
-          Actualizar
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {permisos.puedeSolicitar && (
+            <button
+              type="button"
+              onClick={() => setModal({ tipo: 'solicitar' })}
+              disabled={!datos}
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" />
+              {usuarioActual?.roles?.nombre === 'profesor' ? 'Solicitar préstamo' : 'Solicitud entre profesores'}
+            </button>
+          )}
+          {permisos.gestionaAdministrativos && (
+            <button
+              type="button"
+              onClick={() => setModal({ tipo: 'nuevo' })}
+              disabled={!datos}
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" />
+              Nuevo préstamo
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={recargar}
+            disabled={cargando || !enLinea}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${cargando ? 'animate-spin' : ''}`} />
+            Actualizar
+          </button>
+        </div>
       </div>
+
+      {aviso && (
+        <div
+          role="status"
+          className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
+            aviso.tipo === 'exito'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : aviso.tipo === 'advertencia'
+                ? 'border-amber-200 bg-amber-50 text-amber-900'
+                : 'border-red-200 bg-red-50 text-red-900'
+          }`}
+        >
+          <p className="flex items-start gap-2">
+            {aviso.tipo === 'exito' ? (
+              <Check className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            )}
+            {aviso.texto}
+          </p>
+          <button type="button" onClick={() => setAviso(null)} aria-label="Cerrar aviso">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {!enLinea && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -147,11 +299,32 @@ export function PrestamosPage() {
         </div>
       )}
 
-      <SelectorUsuarioPrueba
-        usuarios={usuariosActivos}
-        valor={usuarioActual?.id ?? null}
-        onCambiar={setUsuarioSimuladoId}
-      />
+      {!conLogin && (
+        <SelectorUsuarioPrueba
+          usuarios={usuariosActivos}
+          valor={usuarioActual?.id ?? null}
+          onCambiar={setUsuarioSimuladoId}
+        />
+      )}
+
+      {porMarcar.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+          <p className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            {porMarcar.length === 1
+              ? '1 préstamo activo ya pasó su fecha estimada de devolución y la base aún lo guarda como activo.'
+              : `${porMarcar.length} préstamos activos ya pasaron su fecha estimada de devolución y la base aún los guarda como activos.`}
+          </p>
+          <button
+            type="button"
+            onClick={() => void marcarComoVencidos()}
+            disabled={marcando || !enLinea}
+            className="rounded-md bg-red-700 px-3 py-1.5 font-medium text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {marcando ? 'Guardando…' : 'Marcar como vencidos'}
+          </button>
+        </div>
+      )}
 
       {/* Pestañas de estado */}
       <div className="flex max-w-full overflow-x-auto">
@@ -294,7 +467,9 @@ export function PrestamosPage() {
                     <td className="px-4 py-3 text-slate-700">
                       <p>{p.solicitanteNombre}</p>
                       {p.receptorNombre && (
-                        <p className="text-xs text-slate-500">Receptor: {p.receptorNombre}</p>
+                        <p className="text-xs text-slate-500">
+                          {p.tipo === 'entre_profesores' ? 'Responsable del bien' : 'Receptor'}: {p.receptorNombre}
+                        </p>
                       )}
                     </td>
                     <td className="px-4 py-3 text-slate-700">
@@ -358,7 +533,134 @@ export function PrestamosPage() {
       )}
 
       {seleccionado && (
-        <PrestamoDetalle prestamo={seleccionado} onCerrar={() => setSeleccionadoId(null)} />
+        <PrestamoDetalle
+          prestamo={seleccionado}
+          onCerrar={() => setSeleccionadoId(null)}
+          onActivar={
+            seleccionado.estado === 'pendiente' && puedeGestionarTipo(permisos, seleccionado.tipo)
+              ? () => setModal({ tipo: 'activar', id: seleccionado.id })
+              : undefined
+          }
+          onDevolver={
+            (seleccionado.estado === 'activo' || seleccionado.estado === 'vencido') &&
+            puedeGestionarTipo(permisos, seleccionado.tipo)
+              ? () => setModal({ tipo: 'devolver', id: seleccionado.id })
+              : undefined
+          }
+          onCancelar={
+            seleccionado.estado === 'pendiente' && puedeGestionarTipo(permisos, seleccionado.tipo)
+              ? () => setModal({ tipo: 'cancelar', id: seleccionado.id })
+              : undefined
+          }
+          onDescargarPrestamo={
+            seleccionado.estado !== 'cancelado'
+              ? () => void descargarPdf(() => generarPrestamoPdf(seleccionado))
+              : undefined
+          }
+          onDescargarDevolucion={
+            seleccionado.estado === 'devuelto'
+              ? () => void descargarPdf(() => generarDevolucionPdf(seleccionado))
+              : undefined
+          }
+          generandoPdf={generandoPdf}
+        />
+      )}
+
+      {datos && modal?.tipo === 'nuevo' && (
+        <ModalNuevoPrestamo
+          disponibles={disponibles}
+          espacios={datos.espacios}
+          usuarios={datos.usuarios}
+          enLinea={enLinea}
+          onCerrar={() => setModal(null)}
+          onConfirmar={async (n) => {
+            const folio = await crearPrestamoAdministrativo(n);
+            terminar(`Préstamo ${folio} registrado como pendiente.`);
+          }}
+        />
+      )}
+
+      {datos && modal?.tipo === 'solicitar' && (
+        <ModalSolicitudProfesor
+          usuarioActual={usuarioActual}
+          disponibles={disponibles}
+          datos={datos}
+          enLinea={enLinea}
+          onCerrar={() => setModal(null)}
+          onConfirmar={async (n) => {
+            const r = await crearSolicitudEntreProfesores(n);
+            terminar(`Solicitud ${r.folio} registrada como pendiente.`, r.advertencias);
+          }}
+        />
+      )}
+
+      {datos && modal?.tipo === 'activar' && prestamoModal && (
+        <ModalConfirmar
+          titulo="Activar préstamo"
+          subtitulo={`Préstamo ${prestamoModal.folio}`}
+          mensaje={
+            <p>
+              Los {prestamoModal.bienes.length} bien(es) saldrán de <strong>{prestamoModal.origenTexto}</strong>{' '}
+              hacia <strong>{prestamoModal.destinoTexto}</strong>
+              {prestamoModal.destinoExterno
+                ? ' y quedarán sin espacio y a nombre del solicitante.'
+                : ` y quedarán a nombre de ${
+                    prestamoModal.tipo === 'entre_profesores'
+                      ? prestamoModal.solicitanteNombre
+                      : (prestamoModal.receptorNombre ?? prestamoModal.solicitanteNombre)
+                  }.`}{' '}
+              También se registrará el movimiento en el historial.
+            </p>
+          }
+          textoConfirmar="Activar préstamo"
+          enLinea={enLinea}
+          onCerrar={() => setModal(null)}
+          onConfirmar={async () => {
+            const advertencias = await activarPrestamo(prestamoModal, datos.espacios);
+            // Préstamo entre profesores: avisar a la secretaría que el formato está listo
+            advertencias.push(...(await avisarFormatoSecretaria(prestamoModal, datos.usuarios)));
+            terminar(`Préstamo ${prestamoModal.folio} activado.`, advertencias);
+          }}
+        />
+      )}
+
+      {datos && modal?.tipo === 'devolver' && prestamoModal && (
+        <ModalDevolucion
+          prestamo={prestamoModal}
+          enLinea={enLinea}
+          onCerrar={() => setModal(null)}
+          onConfirmar={async (condiciones, observaciones) => {
+            const advertencias = await registrarDevolucion(
+              prestamoModal,
+              datos.espacios,
+              condiciones,
+              observaciones,
+            );
+            terminar(`Devolución del préstamo ${prestamoModal.folio} registrada.`, advertencias);
+          }}
+        />
+      )}
+
+      {modal?.tipo === 'cancelar' && prestamoModal && (
+        <ModalConfirmar
+          titulo="Cancelar préstamo"
+          subtitulo={`Préstamo ${prestamoModal.folio}`}
+          mensaje={
+            <p>
+              El préstamo quedará como <strong>cancelado</strong>. Como todavía no salió ningún bien,
+              no se mueve nada. Esta acción no se puede deshacer desde la aplicación.
+            </p>
+          }
+          etiquetaNotas="Motivo de la cancelación"
+          textoConfirmar="Cancelar préstamo"
+          peligro
+          enLinea={enLinea}
+          onCerrar={() => setModal(null)}
+          onConfirmar={async (notas) => {
+            await cancelarPrestamo(prestamoModal, notas);
+            terminar(`Préstamo ${prestamoModal.folio} cancelado.`);
+          }}
+        />
       )}
     </div>
   );

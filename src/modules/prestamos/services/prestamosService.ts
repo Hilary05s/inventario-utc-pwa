@@ -2,7 +2,10 @@ import { supabase } from '../../../config/supabase';
 import type {
   DatosPrestamos,
   EstadoPrestamo,
+  FilaBienPrestable,
+  FilaEspacio,
   FilaPrestamo,
+  FilaResguardoActivo,
   FilaUsuario,
   PermisosPrestamos,
   PrestamoVista,
@@ -47,9 +50,13 @@ const SELECT_PRESTAMO =
 
 const SELECT_USUARIO = 'id,nombre,apellidos,activo,roles(nombre,permisos)';
 
+const SELECT_BIEN =
+  'id,num_inventario,num_inventario_interno,descripcion,estado,espacio_id,edificio_id,responsable_id,activo,dado_de_baja,perdido,espacios(nombre),edificios(nombre)';
+const SELECT_ESPACIO = 'id,edificio_id,nombre,clave,activo,edificios(nombre)';
+
 /** Descarga de Supabase todo lo necesario para la pantalla de préstamos (solo lectura). */
 export async function cargarDatosPrestamos(): Promise<DatosPrestamos> {
-  const [prestamos, usuarios] = await Promise.all([
+  const [prestamos, usuarios, bienes, espacios, resguardos] = await Promise.all([
     traerTodo<FilaPrestamo>((desde, hasta) =>
       supabase
         .from('prestamos')
@@ -61,8 +68,23 @@ export async function cargarDatosPrestamos(): Promise<DatosPrestamos> {
     traerTodo<FilaUsuario>((desde, hasta) =>
       supabase.from('usuarios').select(SELECT_USUARIO).order('id').range(desde, hasta),
     ),
+    traerTodo<FilaBienPrestable>((desde, hasta) =>
+      supabase.from('bienes').select(SELECT_BIEN).order('id').range(desde, hasta),
+    ),
+    traerTodo<FilaEspacio>((desde, hasta) =>
+      supabase.from('espacios').select(SELECT_ESPACIO).order('nombre').range(desde, hasta),
+    ),
+    traerTodo<FilaResguardoActivo>((desde, hasta) =>
+      supabase
+        .from('resguardos')
+        .select('bien_id,usuario_id')
+        .eq('activo', true)
+        .is('fecha_liberacion', null)
+        .order('id')
+        .range(desde, hasta),
+    ),
   ]);
-  return { prestamos, usuarios };
+  return { prestamos, usuarios, bienes, espacios, resguardos };
 }
 
 const ESTADOS: EstadoPrestamo[] = ['pendiente', 'activo', 'devuelto', 'vencido', 'cancelado'];
@@ -106,7 +128,9 @@ export function armarPrestamos(datos: DatosPrestamos, hoy: string): PrestamoVist
       solicitanteNombre: nombreDe(p.solicitante),
       receptorId: p.receptor_id,
       receptorNombre: p.receptor ? nombreDe(p.receptor) : null,
+      origenId: p.espacio_origen_id,
       origenTexto: textoEspacio(p.origen),
+      destinoId: p.espacio_destino_id,
       destinoTexto: externo
         ? (p.destino_descripcion ?? 'Destino externo')
         : textoEspacio(p.destino),
@@ -160,8 +184,45 @@ export function obtenerPermisosPrestamos(usuario: FilaUsuario | null): PermisosP
           ? 'propios'
           : 'ninguno',
     administrativos: externos === 'crud',
-    puedeGestionar: entre === 'crud' || externos === 'crud',
+    gestionaAdministrativos: externos === 'crud',
+    gestionaEntreProfesores: entre === 'crud',
+    puedeSolicitar: entre === 'crud' || entre === 'create_view',
   };
+}
+
+/** ¿Puede el usuario crear/activar/devolver/cancelar préstamos de este tipo? */
+export function puedeGestionarTipo(permisos: PermisosPrestamos, tipo: TipoPrestamo): boolean {
+  return tipo === 'administrativo' ? permisos.gestionaAdministrativos : permisos.gestionaEntreProfesores;
+}
+
+const ESTADOS_ABIERTOS: EstadoPrestamo[] = ['pendiente', 'activo', 'vencido'];
+
+/** Bienes que ya están en un préstamo pendiente, activo o vencido (no se pueden prestar de nuevo). */
+export function bienesOcupados(prestamos: PrestamoVista[]): Set<number> {
+  return new Set(
+    prestamos
+      .filter((p) => ESTADOS_ABIERTOS.includes(p.estado))
+      .flatMap((p) => p.bienes.map((b) => b.bienId)),
+  );
+}
+
+/**
+ * Bienes que se pueden prestar: activos, no dados de baja ni perdidos, con un espacio
+ * de origen y que no estén ya en un préstamo abierto.
+ */
+export function bienesDisponiblesParaPrestamo(
+  datos: DatosPrestamos,
+  prestamos: PrestamoVista[],
+): FilaBienPrestable[] {
+  const ocupados = bienesOcupados(prestamos);
+  return datos.bienes.filter(
+    (b) =>
+      b.activo !== false &&
+      b.dado_de_baja !== true &&
+      b.perdido !== true &&
+      b.espacio_id !== null &&
+      !ocupados.has(b.id),
+  );
 }
 
 /** Deja solo los préstamos que el usuario tiene permitido ver. */

@@ -14,7 +14,12 @@ const PESTANAS: { valor: Pestana; etiqueta: string }[] = [
  * Aquí vive también el usuario de prueba (temporal) para que las dos pestañas
  * usen el mismo hasta que exista el login real.
  */
-export function ModuloResguardosMovimientos() {
+interface Props {
+  /** Usuario del login real. Si no se pasa, se usa el selector de prueba (solo en desarrollo). */
+  usuarioRealId?: number | null;
+}
+
+export function ModuloResguardosMovimientos({ usuarioRealId }: Props = {}) {
   const [pestana, setPestana] = useState<Pestana>('resguardos');
   const [usuarioSimuladoId, setUsuarioSimuladoId] = useState<number | null>(null);
 
@@ -45,11 +50,13 @@ export function ModuloResguardosMovimientos() {
         <ResguardosPage
           usuarioSimuladoId={usuarioSimuladoId}
           onUsuarioSimuladoChange={setUsuarioSimuladoId}
+          usuarioRealId={usuarioRealId}
         />
       ) : (
         <MovimientosPage
           usuarioSimuladoId={usuarioSimuladoId}
           onUsuarioSimuladoChange={setUsuarioSimuladoId}
+          usuarioRealId={usuarioRealId}
         />
       )}
     </div>

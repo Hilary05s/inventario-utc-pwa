@@ -28,6 +28,8 @@ import { formatearFecha, normalizar } from '../utils';
 interface Props {
   usuarioSimuladoId: number | null;
   onUsuarioSimuladoChange: (id: number) => void;
+  /** Usuario del login real. Si se pasa (aunque sea null), se ignora el modo de prueba. */
+  usuarioRealId?: number | null;
 }
 
 type Aviso = { tipo: 'exito' | 'error'; texto: string };
@@ -52,7 +54,11 @@ function useEnLinea() {
   );
 }
 
-export function MovimientosPage({ usuarioSimuladoId, onUsuarioSimuladoChange }: Props) {
+export function MovimientosPage({
+  usuarioSimuladoId,
+  onUsuarioSimuladoChange,
+  usuarioRealId,
+}: Props) {
   const { datos, movimientos, cargando, error, recargar } = useMovimientos();
   const enLinea = useEnLinea();
 
@@ -67,11 +73,15 @@ export function MovimientosPage({ usuarioSimuladoId, onUsuarioSimuladoChange }: 
     () => datos?.usuarios.filter((u) => u.activo !== false) ?? [],
     [datos],
   );
-  const usuarioActual =
-    usuariosActivos.find((u) => u.id === usuarioSimuladoId) ??
-    usuariosActivos.find((u) => u.roles?.nombre === 'secretaria') ??
-    usuariosActivos[0] ??
-    null;
+  // Con login real (usuarioRealId definido) NO hay respaldo: si el usuario no aparece
+  // entre los activos, no tiene acceso. El respaldo (secretaria) es solo del modo de prueba.
+  const conLogin = usuarioRealId !== undefined;
+  const usuarioActual = conLogin
+    ? (usuariosActivos.find((u) => u.id === usuarioRealId) ?? null)
+    : (usuariosActivos.find((u) => u.id === usuarioSimuladoId) ??
+      usuariosActivos.find((u) => u.roles?.nombre === 'secretaria') ??
+      usuariosActivos[0] ??
+      null);
   const alcance = obtenerAlcanceMovimientos(usuarioActual);
   const puedeRegistrar = puedeRegistrarMovimientos(usuarioActual);
 
@@ -189,11 +199,13 @@ export function MovimientosPage({ usuarioSimuladoId, onUsuarioSimuladoChange }: 
         </div>
       )}
 
-      <SelectorUsuarioPrueba
-        usuarios={usuariosActivos}
-        valor={usuarioActual?.id ?? null}
-        onCambiar={onUsuarioSimuladoChange}
-      />
+      {!conLogin && (
+        <SelectorUsuarioPrueba
+          usuarios={usuariosActivos}
+          valor={usuarioActual?.id ?? null}
+          onCambiar={onUsuarioSimuladoChange}
+        />
+      )}
 
       {/* Búsqueda y filtro */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto] lg:grid-cols-[2fr_1fr_auto]">

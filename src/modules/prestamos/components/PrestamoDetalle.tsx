@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AlertTriangle, Package, X } from 'lucide-react';
+import { AlertTriangle, ArrowRightLeft, Check, FileText, Package, X } from 'lucide-react';
 import type { PrestamoVista } from '../types';
 import {
   ETIQUETA_MOTIVO,
@@ -12,6 +12,16 @@ import { InsigniaEstado, InsigniaTipo } from './Insignias';
 interface Props {
   prestamo: PrestamoVista;
   onCerrar: () => void;
+  /** Cada acción solo aparece si se pasa (según el estado del préstamo y los permisos) */
+  onActivar?: () => void;
+  onDevolver?: () => void;
+  onCancelar?: () => void;
+  /** Descarga del formato de préstamo (se pasa solo si el préstamo no está cancelado) */
+  onDescargarPrestamo?: () => void;
+  /** Descarga del formato de devolución (se pasa solo si el préstamo está devuelto) */
+  onDescargarDevolucion?: () => void;
+  /** true mientras se está generando un PDF */
+  generandoPdf?: boolean;
 }
 
 function Dato({ etiqueta, valor }: { etiqueta: string; valor: string | null }) {
@@ -25,7 +35,16 @@ function Dato({ etiqueta, valor }: { etiqueta: string; valor: string | null }) {
   );
 }
 
-export function PrestamoDetalle({ prestamo, onCerrar }: Props) {
+export function PrestamoDetalle({
+  prestamo,
+  onCerrar,
+  onActivar,
+  onDevolver,
+  onCancelar,
+  onDescargarPrestamo,
+  onDescargarDevolucion,
+  generandoPdf = false,
+}: Props) {
   // Cerrar con la tecla Escape
   useEffect(() => {
     const alPresionar = (e: KeyboardEvent) => {
@@ -84,7 +103,10 @@ export function PrestamoDetalle({ prestamo, onCerrar }: Props) {
 
           <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <Dato etiqueta="Solicitante" valor={prestamo.solicitanteNombre} />
-            <Dato etiqueta="Receptor" valor={prestamo.receptorNombre} />
+            <Dato
+              etiqueta={prestamo.tipo === 'entre_profesores' ? 'Profesor responsable del bien' : 'Receptor'}
+              valor={prestamo.receptorNombre}
+            />
             <Dato
               etiqueta="Motivo del movimiento"
               valor={prestamo.motivo ? (ETIQUETA_MOTIVO[prestamo.motivo] ?? prestamo.motivo) : null}
@@ -112,7 +134,10 @@ export function PrestamoDetalle({ prestamo, onCerrar }: Props) {
               <Dato etiqueta="Descripción de los bienes" valor={prestamo.descripcionBienes} />
             </div>
             <div className="sm:col-span-2 lg:col-span-3">
-              <Dato etiqueta="Observaciones" valor={prestamo.observaciones} />
+              <Dato
+                etiqueta={prestamo.tipo === 'entre_profesores' ? 'Motivo de la solicitud y observaciones' : 'Observaciones'}
+                valor={prestamo.observaciones}
+              />
             </div>
           </dl>
 
@@ -160,6 +185,71 @@ export function PrestamoDetalle({ prestamo, onCerrar }: Props) {
               </div>
             )}
           </section>
+
+          {(onDescargarPrestamo || onDescargarDevolucion) && (
+            <section className="border-t border-slate-200 pt-4">
+              <h3 className="text-sm font-semibold text-slate-900">Documentos</h3>
+              <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                {onDescargarPrestamo && (
+                  <button
+                    type="button"
+                    onClick={onDescargarPrestamo}
+                    disabled={generandoPdf}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <FileText className="h-4 w-4" />
+                    {generandoPdf ? 'Generando PDF…' : 'Formato de préstamo (PDF)'}
+                  </button>
+                )}
+                {onDescargarDevolucion && (
+                  <button
+                    type="button"
+                    onClick={onDescargarDevolucion}
+                    disabled={generandoPdf}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <FileText className="h-4 w-4" />
+                    {generandoPdf ? 'Generando PDF…' : 'Formato de devolución (PDF)'}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
+          {(onActivar || onDevolver || onCancelar) && (
+            <div className="flex flex-col gap-2 border-t border-slate-200 pt-4 sm:flex-row">
+              {onActivar && (
+                <button
+                  type="button"
+                  onClick={onActivar}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                >
+                  <Check className="h-4 w-4" />
+                  Activar préstamo
+                </button>
+              )}
+              {onDevolver && (
+                <button
+                  type="button"
+                  onClick={onDevolver}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                >
+                  <ArrowRightLeft className="h-4 w-4" />
+                  Registrar devolución
+                </button>
+              )}
+              {onCancelar && (
+                <button
+                  type="button"
+                  onClick={onCancelar}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
+                >
+                  <X className="h-4 w-4" />
+                  Cancelar préstamo
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -33,6 +33,11 @@ interface Props {
   /** Usuario con el que se prueba (temporal; lo guarda el contenedor del módulo) */
   usuarioSimuladoId: number | null;
   onUsuarioSimuladoChange: (id: number) => void;
+  /**
+   * Usuario del login real. Si se pasa (aunque sea null), se ignora el modo de prueba
+   * y el selector no aparece. Si no se pasa, todo funciona como antes.
+   */
+  usuarioRealId?: number | null;
 }
 
 type FiltroEstado = 'activo' | 'liberado' | 'todos';
@@ -62,7 +67,11 @@ function useEnLinea() {
   );
 }
 
-export function ResguardosPage({ usuarioSimuladoId, onUsuarioSimuladoChange }: Props) {
+export function ResguardosPage({
+  usuarioSimuladoId,
+  onUsuarioSimuladoChange,
+  usuarioRealId,
+}: Props) {
   const { datos, resguardos, cargando, error, recargar } = useResguardos();
   const enLinea = useEnLinea();
 
@@ -80,11 +89,15 @@ export function ResguardosPage({ usuarioSimuladoId, onUsuarioSimuladoChange }: P
     () => datos?.usuarios.filter((u) => u.activo !== false) ?? [],
     [datos],
   );
-  const usuarioActual =
-    usuariosActivos.find((u) => u.id === usuarioSimuladoId) ??
-    usuariosActivos.find((u) => u.roles?.nombre === 'secretaria') ??
-    usuariosActivos[0] ??
-    null;
+  // Con login real (usuarioRealId definido) NO hay respaldo: si el usuario no aparece
+  // entre los activos, no tiene acceso. El respaldo (secretaria) es solo del modo de prueba.
+  const conLogin = usuarioRealId !== undefined;
+  const usuarioActual = conLogin
+    ? (usuariosActivos.find((u) => u.id === usuarioRealId) ?? null)
+    : (usuariosActivos.find((u) => u.id === usuarioSimuladoId) ??
+      usuariosActivos.find((u) => u.roles?.nombre === 'secretaria') ??
+      usuariosActivos[0] ??
+      null);
   const alcance = obtenerAlcance(usuarioActual);
   const puedeEscribir = puedeEscribirResguardos(usuarioActual);
 
@@ -236,11 +249,13 @@ export function ResguardosPage({ usuarioSimuladoId, onUsuarioSimuladoChange }: P
         </div>
       )}
 
-      <SelectorUsuarioPrueba
-        usuarios={usuariosActivos}
-        valor={usuarioActual?.id ?? null}
-        onCambiar={onUsuarioSimuladoChange}
-      />
+      {!conLogin && (
+        <SelectorUsuarioPrueba
+          usuarios={usuariosActivos}
+          valor={usuarioActual?.id ?? null}
+          onCambiar={onUsuarioSimuladoChange}
+        />
+      )}
 
       {/* Pestañas de estado */}
       <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-sm">

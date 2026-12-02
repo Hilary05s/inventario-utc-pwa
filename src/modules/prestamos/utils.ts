@@ -1,4 +1,4 @@
-import type { CondicionBien, EstadoPrestamo, TipoPrestamo } from './types';
+import type { CondicionBien, EstadoPrestamo, MotivoMovimiento, TipoPrestamo } from './types';
 
 export const ETIQUETA_ESTADO: Record<EstadoPrestamo, string> = {
   pendiente: 'Pendiente',
@@ -20,6 +20,16 @@ export const ETIQUETA_MOTIVO: Record<string, string> = {
   reparacion: 'Reparación',
   otro: 'Otro',
 };
+
+export const MOTIVOS: MotivoMovimiento[] = [
+  'prestamo',
+  'cambio_usuario',
+  'revision',
+  'reparacion',
+  'otro',
+];
+
+export const CONDICIONES: CondicionBien[] = ['usable', 'sin_usar', 'obsoleto', 'necesita_cambio'];
 
 export const ETIQUETA_CONDICION: Record<CondicionBien, string> = {
   usable: 'Usable',
@@ -63,4 +73,9 @@ export function formatearFechaSola(texto: string | null): string {
 export function etiquetaCondicion(valor: string | null): string {
   if (!valor) return '—';
   return ETIQUETA_CONDICION[valor as CondicionBien] ?? valor;
+}
+
+/** Convierte el texto de la base a una condición válida (si no es válida, "usable"). */
+export function condicionValida(valor: string | null): CondicionBien {
+  return CONDICIONES.includes(valor as CondicionBien) ? (valor as CondicionBien) : 'usable';
 }

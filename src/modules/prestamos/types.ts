@@ -5,6 +5,7 @@
 export type TipoPrestamo = 'administrativo' | 'entre_profesores';
 export type EstadoPrestamo = 'pendiente' | 'activo' | 'devuelto' | 'vencido' | 'cancelado';
 export type CondicionBien = 'usable' | 'sin_usar' | 'obsoleto' | 'necesita_cambio';
+export type MotivoMovimiento = 'prestamo' | 'cambio_usuario' | 'revision' | 'reparacion' | 'otro';
 
 export interface FilaUsuario {
   id: number;
@@ -69,9 +70,45 @@ export interface FilaPrestamo {
   prestamo_bienes: FilaPrestamoBien[];
 }
 
+export interface FilaEspacio {
+  id: number;
+  edificio_id: number;
+  nombre: string;
+  clave: string | null;
+  activo: boolean | null;
+  edificios: { nombre: string } | null;
+}
+
+/** Un bien con lo necesario para poder prestarlo */
+export interface FilaBienPrestable {
+  id: number;
+  num_inventario: string | null;
+  num_inventario_interno: string;
+  descripcion: string;
+  /** Condición actual del bien (usable, sin_usar, obsoleto, necesita_cambio) */
+  estado: string | null;
+  espacio_id: number | null;
+  edificio_id: number;
+  responsable_id: number | null;
+  activo: boolean | null;
+  dado_de_baja: boolean | null;
+  perdido: boolean | null;
+  espacios: { nombre: string } | null;
+  edificios: { nombre: string } | null;
+}
+
+export interface FilaResguardoActivo {
+  bien_id: number;
+  usuario_id: number;
+}
+
 export interface DatosPrestamos {
   prestamos: FilaPrestamo[];
   usuarios: FilaUsuario[];
+  bienes: FilaBienPrestable[];
+  espacios: FilaEspacio[];
+  /** Resguardos vigentes: de aquí sale el responsable al que regresa cada bien */
+  resguardos: FilaResguardoActivo[];
 }
 
 export interface PrestamoBienVista {
@@ -100,7 +137,9 @@ export interface PrestamoVista {
   solicitanteNombre: string;
   receptorId: number | null;
   receptorNombre: string | null;
+  origenId: number | null;
   origenTexto: string;
+  destinoId: number | null;
   destinoTexto: string;
   destinoExterno: boolean;
   responsableExterno: string | null;
@@ -120,6 +159,10 @@ export interface PermisosPrestamos {
   entreProfesores: 'todos' | 'propios' | 'ninguno';
   /** Préstamos administrativos: ver todos o ninguno */
   administrativos: boolean;
-  /** Puede crear y gestionar (se usará en las siguientes etapas) */
-  puedeGestionar: boolean;
+  /** Puede crear y gestionar préstamos administrativos (prestamos_externos = crud) */
+  gestionaAdministrativos: boolean;
+  /** Puede gestionar préstamos entre profesores (prestamos_entre_profesores = crud) */
+  gestionaEntreProfesores: boolean;
+  /** Puede registrar una solicitud entre profesores (create_view o crud) */
+  puedeSolicitar: boolean;
 }
