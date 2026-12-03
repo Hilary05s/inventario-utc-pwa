@@ -9,6 +9,8 @@ import {
   UsuariosPage,
 } from './modules/auth-usuarios';
 import { CatalogosPage, EstructuraFisicaPage } from './modules/catalogos-estructura';
+import { PrestamosPage } from './modules/prestamos';
+import { ModuloResguardosMovimientos } from './modules/resguardos-movimientos';
 
 function DashboardInicio() {
   const { usuario, rolNombre, edificiosAsignados } = useAuth();
@@ -49,6 +51,16 @@ function ModuloEnConstruccion({ titulo }: { titulo: string }) {
       </p>
     </div>
   );
+}
+
+function ResguardosRuta() {
+  const { usuario } = useAuth();
+  return <ModuloResguardosMovimientos usuarioRealId={usuario?.id ?? null} />;
+}
+
+function PrestamosRuta() {
+  const { usuario } = useAuth();
+  return <PrestamosPage usuarioRealId={usuario?.id ?? null} />;
 }
 
 function App() {
@@ -128,7 +140,7 @@ function App() {
               path="resguardos"
               element={
                 <ProtectedRoute requiredPermissions="resguardos">
-                  <ModuloEnConstruccion titulo="Resguardos y Movimientos" />
+                  <ResguardosRuta />
                 </ProtectedRoute>
               }
             />
@@ -137,7 +149,7 @@ function App() {
               path="prestamos"
               element={
                 <ProtectedRoute requiredPermissions="prestamos">
-                  <ModuloEnConstruccion titulo="Préstamos" />
+                  <PrestamosRuta />
                 </ProtectedRoute>
               }
             />
