@@ -13,7 +13,8 @@ import { normalizarTexto } from '../../inventario/utils';
 
 type CampoCodigo = 'qr_codigo' | 'codigo_barras' | 'nfc_uid';
 type LectorEvento = { serialNumber?: string; message?: { records?: Array<{ recordType?: string; data?: DataView }> } };
-type LectorNfc = { scan: () => Promise<void>; write: (message: { records: Array<{ recordType: string; data: string }> }) => Promise<void>; onreading: ((event: LectorEvento) => void) | null; onreadingerror: (() => void) | null };
+type OpcionesNfc = { signal?: AbortSignal };
+type LectorNfc = { scan: (opciones?: OpcionesNfc) => Promise<void>; write: (message: { records: Array<{ recordType: string; data: string }> }, opciones?: OpcionesNfc) => Promise<void>; onreading: ((event: LectorEvento) => void) | null; onreadingerror: (() => void) | null };
 type NavegadorNfc = Navigator & { NDEFReader?: new () => LectorNfc };
 
 const CAMPO: Record<CampoCodigo, string> = { qr_codigo: 'QR', codigo_barras: 'código de barras', nfc_uid: 'NFC' };
@@ -35,7 +36,8 @@ export function EscanerPage() {
   const [consulta, setConsulta] = useState(false);
   const [bienPerdida, setBienPerdida] = useState<BienVista | null>(null);
   const scanner = useRef<Html5Qrcode | null>(null);
-  const solicitudNfc = useRef<LectorNfc | null>(null);
+  // Un solo controlador para leer o escribir: Web NFC no permite ambas operaciones a la vez de forma útil.
+  const controladorNfc = useRef<AbortController | null>(null);
 
   const bienesConsultables = useMemo(() => {
     const bienes = datos?.bienes ?? [];
@@ -54,6 +56,8 @@ export function EscanerPage() {
       .some((codigo) => codigo && normalizarTexto(codigo) === q));
   }, [bienesConsultables, valor]);
   useEffect(() => () => { if (scanner.current?.isScanning) void scanner.current.stop().catch(() => undefined); }, []);
+  // Al salir de la página se libera el lector NFC para que no siga escuchando etiquetas.
+  useEffect(() => () => { controladorNfc.current?.abort(); controladorNfc.current = null; }, []);
 
   const iniciarCamara = async () => {
     setEstado('');
@@ -76,11 +80,29 @@ export function EscanerPage() {
     } catch (e) { setEstado(e instanceof Error ? e.message : 'No se pudo iniciar la cámara.'); setCamaraActiva(false); }
   };
 
+  /** Detiene cualquier lectura o escritura NFC en curso. */
+  const detenerNfc = () => {
+    controladorNfc.current?.abort(); controladorNfc.current = null;
+    setLeyendoNfc(false); setEscribiendoNfc(false);
+  };
+
+  const cancelarNfc = () => {
+    const accion = escribiendoNfc ? 'Escritura' : 'Lectura';
+    detenerNfc(); setEstado(`${accion} NFC cancelada.`);
+  };
+
   const leerNfc = async () => {
     const Reader = (navigator as NavegadorNfc).NDEFReader;
     if (!Reader) { setEstado('Este navegador no ofrece Web NFC. Prueba en Chrome para Android con HTTPS.'); return; }
+    detenerNfc();
+    const controlador = new AbortController(); controladorNfc.current = controlador;
+    // Tras una lectura (o un error) se deja de escuchar, para no seguir reaccionando a etiquetas cercanas.
+    const terminarLectura = () => {
+      if (controladorNfc.current === controlador) { controlador.abort(); controladorNfc.current = null; }
+      setLeyendoNfc(false);
+    };
     try {
-      const lector = new Reader(); solicitudNfc.current = lector;
+      const lector = new Reader();
       lector.onreading = (event) => {
         const ndef = event.message?.records?.map((r) => {
           if (!r.data) return '';
@@ -92,20 +114,26 @@ export function EscanerPage() {
         setTextoNdef(ndef);
         if (texto) { setValor(texto.trim()); setCampo('nfc_uid'); setConsulta(true); setEstado(event.serialNumber ? 'UID NFC leído.' : 'Texto NDEF leído.'); }
         else setEstado('Etiqueta detectada sin UID ni texto NDEF legible.');
-        setLeyendoNfc(false);
+        terminarLectura();
       };
-      lector.onreadingerror = () => { setEstado('No se pudo leer la etiqueta NFC.'); setLeyendoNfc(false); };
-      setLeyendoNfc(true); await lector.scan(); setEstado('Acerca una etiqueta NFC al dispositivo.');
-    } catch (e) { setLeyendoNfc(false); setEstado(e instanceof Error ? e.message : 'No se pudo iniciar NFC.'); }
+      lector.onreadingerror = () => { setEstado('No se pudo leer la etiqueta NFC.'); terminarLectura(); };
+      setLeyendoNfc(true); await lector.scan({ signal: controlador.signal });
+      if (!controlador.signal.aborted) setEstado('Acerca una etiqueta NFC al dispositivo.');
+    } catch (e) {
+      if (controlador.signal.aborted) return; // Cancelada por el usuario o al salir de la página
+      terminarLectura(); setEstado(e instanceof Error ? e.message : 'No se pudo iniciar NFC.');
+    }
   };
 
   const escribirNdef = async () => {
     const Reader = (navigator as NavegadorNfc).NDEFReader;
     if (!Reader || !valor.trim()) return;
+    detenerNfc();
+    const controlador = new AbortController(); controladorNfc.current = controlador;
     setEscribiendoNfc(true); setEstado('Acerca una etiqueta NFC para escribir el texto.');
-    try { await new Reader().write({ records: [{ recordType: 'text', data: valor.trim() }] }); setEstado('Texto NDEF escrito correctamente.'); }
-    catch (e) { setEstado(e instanceof Error ? e.message : 'No se pudo escribir NDEF.'); }
-    finally { setEscribiendoNfc(false); }
+    try { await new Reader().write({ records: [{ recordType: 'text', data: valor.trim() }] }, { signal: controlador.signal }); setEstado('Texto NDEF escrito correctamente.'); }
+    catch (e) { if (!controlador.signal.aborted) setEstado(e instanceof Error ? e.message : 'No se pudo escribir NDEF.'); }
+    finally { if (controladorNfc.current === controlador) { controladorNfc.current = null; setEscribiendoNfc(false); } }
   };
 
   const abrirPrestamo = (bien: BienVista) => {
@@ -133,7 +161,7 @@ export function EscanerPage() {
     <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex flex-wrap gap-2">
         <button onClick={alternarCamara} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white"><Camera className="h-4 w-4"/>{camaraActiva ? 'Detener cámara' : 'Leer con cámara'}</button>
-        <button onClick={() => void leerNfc()} disabled={leyendoNfc} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 disabled:opacity-60">{leyendoNfc ? <Loader2 className="h-4 w-4 animate-spin"/> : <Nfc className="h-4 w-4"/>}{leyendoNfc ? 'Leyendo NFC…' : 'Leer NFC'}</button>
+        <button onClick={() => leyendoNfc ? cancelarNfc() : void leerNfc()} title={leyendoNfc ? 'Dejar de esperar una etiqueta NFC' : undefined} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800">{leyendoNfc ? <Loader2 className="h-4 w-4 animate-spin"/> : <Nfc className="h-4 w-4"/>}{leyendoNfc ? 'Leyendo NFC… Cancelar' : 'Leer NFC'}</button>
       </div>
       <div id="lector-codigo" className={camaraActiva ? 'max-w-md' : 'hidden'} />
       <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
@@ -149,7 +177,7 @@ export function EscanerPage() {
       <div className="flex flex-wrap gap-2">
         <button onClick={() => setConsulta(true)} disabled={!valor.trim() || cargando} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-50"><Search className="h-4 w-4"/>Buscar en inventario</button>
         {textoNdef && textoNdef !== valor && <button onClick={() => { setValor(textoNdef); setCampo('nfc_uid'); setConsulta(true); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium">Buscar texto NDEF</button>}
-        {(navigator as NavegadorNfc).NDEFReader && <button onClick={() => void escribirNdef()} disabled={!valor.trim() || escribiendoNfc} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-50"><PenLine className="h-4 w-4"/>{escribiendoNfc ? 'Escribiendo…' : 'Escribir texto NDEF'}</button>}
+        {(navigator as NavegadorNfc).NDEFReader && <button onClick={() => escribiendoNfc ? cancelarNfc() : void escribirNdef()} disabled={!valor.trim() && !escribiendoNfc} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-50">{escribiendoNfc ? <Loader2 className="h-4 w-4 animate-spin"/> : <PenLine className="h-4 w-4"/>}{escribiendoNfc ? 'Escribiendo… Cancelar' : 'Escribir texto NDEF'}</button>}
       </div>
     </section>
     {estado && <p role="status" className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{estado}</p>}
