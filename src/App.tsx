@@ -9,6 +9,7 @@ import {
   UsuariosPage,
 } from './modules/auth-usuarios';
 import { CatalogosPage, EstructuraFisicaPage } from './modules/catalogos-estructura';
+import { ReportesPage } from './modules/documentos-reportes';
 import { EscanerPage } from './modules/escaner';
 import { InventarioPage } from './modules/inventario';
 import { NotificacionesPage } from './modules/notificaciones';
@@ -161,7 +162,7 @@ function App() {
               path="reportes"
               element={
                 <ProtectedRoute requiredPermissions="reportes">
-                  <ModuloEnConstruccion titulo="Documentos y Reportes" />
+                  <ReportesPage />
                 </ProtectedRoute>
               }
             />

@@ -1,0 +1,292 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, Download, FileBarChart2, Loader2, RefreshCw, Table2 } from 'lucide-react';
+import { descargarReportePdf } from '../pdf/reportePdf';
+import {
+  CATALOGO_REPORTES,
+  cargarOpcionesFiltros,
+  ETIQUETA_SITUACION,
+  generarReporte,
+} from '../services/reportesService';
+import type { FiltrosReporte, OpcionesFiltros, ReporteTabla, SituacionBaja, TipoReporte } from '../types';
+
+/** Filas que se dibujan en pantalla; el PDF siempre lleva todas. */
+const MAX_FILAS_VISTA_PREVIA = 200;
+
+function mensajeError(e: unknown, porDefecto: string): string {
+  return e instanceof Error ? e.message : porDefecto;
+}
+
+/** Identifica qué reporte y filtros produjeron una vista previa, para saber si ya no coincide. */
+function claveDe(tipo: TipoReporte, f: FiltrosReporte): string {
+  return JSON.stringify([tipo, f.edificioId, f.espacioId, f.situacion ?? null, f.profesorId ?? null]);
+}
+
+const claseSelect = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 disabled:bg-slate-50 disabled:text-slate-400';
+
+/** Pantalla de reportes: elegir reporte, filtrar, revisar la vista previa y descargar el PDF. */
+export function ReportesPage() {
+  const [opciones, setOpciones] = useState<OpcionesFiltros | null>(null);
+  const [errorOpciones, setErrorOpciones] = useState('');
+  const [recargaOpciones, setRecargaOpciones] = useState(0);
+
+  const [tipo, setTipo] = useState<TipoReporte>('inventario_general');
+  const [edificioId, setEdificioId] = useState<number | null>(null);
+  const [espacioId, setEspacioId] = useState<number | null>(null);
+  const [situacion, setSituacion] = useState<SituacionBaja>('todos');
+  const [profesorId, setProfesorId] = useState<number | null>(null);
+
+  const [reporte, setReporte] = useState<{ clave: string; datos: ReporteTabla } | null>(null);
+  const [generando, setGenerando] = useState(false);
+  const [descargando, setDescargando] = useState(false);
+  const [error, setError] = useState('');
+
+  // Listas de edificios, espacios y profesores para los filtros.
+  useEffect(() => {
+    let vigente = true;
+    cargarOpcionesFiltros()
+      .then((o) => { if (vigente) { setOpciones(o); setErrorOpciones(''); } })
+      .catch((e: unknown) => { if (vigente) setErrorOpciones(mensajeError(e, 'No se pudieron cargar los filtros.')); });
+    return () => { vigente = false; };
+  }, [recargaOpciones]);
+
+  const filtros: FiltrosReporte = useMemo(() => ({
+    edificioId,
+    espacioId,
+    situacion: tipo === 'bienes_perdidos_baja' ? situacion : undefined,
+    profesorId: tipo === 'resguardos_profesor' ? profesorId : undefined,
+  }), [tipo, edificioId, espacioId, situacion, profesorId]);
+
+  const claveActual = claveDe(tipo, filtros);
+  const vistaVigente = reporte !== null && reporte.clave === claveActual;
+
+  const espaciosDelEdificio = useMemo(
+    () => (opciones?.espacios ?? []).filter((e) => edificioId === null || e.edificioId === edificioId),
+    [opciones, edificioId],
+  );
+  const edificioPorId = useMemo(
+    () => new Map((opciones?.edificios ?? []).map((e) => [e.id, e.nombre])),
+    [opciones],
+  );
+
+  const cambiarEdificio = (valor: string) => {
+    const id = valor ? Number(valor) : null;
+    setEdificioId(id);
+    // El espacio elegido deja de valer si es de otro edificio.
+    if (id !== null && espacioId !== null && !opciones?.espacios.some((e) => e.id === espacioId && e.edificioId === id)) {
+      setEspacioId(null);
+    }
+  };
+
+  const generar = async () => {
+    if (!opciones) return;
+    setGenerando(true); setError('');
+    const clave = claveActual;
+    try {
+      const datos = await generarReporte(tipo, filtros, opciones);
+      setReporte({ clave, datos });
+    } catch (e) {
+      setError(mensajeError(e, 'No se pudo generar el reporte.'));
+    } finally {
+      setGenerando(false);
+    }
+  };
+
+  const descargar = async () => {
+    if (!reporte || !vistaVigente) return;
+    setDescargando(true); setError('');
+    try {
+      await descargarReportePdf(reporte.datos);
+    } catch (e) {
+      setError(mensajeError(e, 'No se pudo generar el PDF.'));
+    } finally {
+      setDescargando(false);
+    }
+  };
+
+  const infoTipo = CATALOGO_REPORTES.find((r) => r.tipo === tipo);
+  const datos = reporte?.datos ?? null;
+
+  // Filas de la vista previa (con títulos de grupo), recortadas a MAX_FILAS_VISTA_PREVIA filas de datos.
+  const vistaPrevia = useMemo(() => {
+    if (!datos) return [];
+    const salida: Array<{ grupo: string } | { celdas: string[] }> = [];
+    let restantes = MAX_FILAS_VISTA_PREVIA;
+    for (const s of datos.secciones) {
+      if (restantes <= 0) break;
+      if (s.titulo) salida.push({ grupo: s.titulo });
+      for (const f of s.filas.slice(0, restantes)) salida.push({ celdas: f });
+      restantes -= s.filas.length;
+    }
+    return salida;
+  }, [datos]);
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
+      {/* Encabezado */}
+      <div>
+        <h1 className="text-2xl font-semibold text-slate-900">Documentos y Reportes</h1>
+        <p className="text-sm text-slate-500">Genera reportes del inventario, revísalos en pantalla y descárgalos en PDF.</p>
+      </div>
+
+      {/* Elegir reporte */}
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="Reporte">
+        {CATALOGO_REPORTES.map((r) => {
+          const elegido = r.tipo === tipo;
+          return (
+            <button
+              key={r.tipo}
+              type="button"
+              role="radio"
+              aria-checked={elegido}
+              onClick={() => setTipo(r.tipo)}
+              className={`rounded-2xl border p-4 text-left shadow-sm transition ${elegido ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-900 hover:border-slate-300'}`}
+            >
+              <div className="flex items-center gap-2 font-semibold"><FileBarChart2 className="h-4 w-4 shrink-0" />{r.nombre}</div>
+              <p className={`mt-1 text-xs ${elegido ? 'text-slate-300' : 'text-slate-500'}`}>{r.descripcion}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Filtros */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        {errorOpciones ? (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-sm text-red-800">
+            <span className="flex items-center gap-2"><AlertCircle className="h-4 w-4" />{errorOpciones}</span>
+            <button type="button" onClick={() => { setErrorOpciones(''); setRecargaOpciones((n) => n + 1); }} className="font-medium underline">Reintentar</button>
+          </div>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="space-y-1 text-sm font-medium text-slate-700">
+              <span>Edificio</span>
+              <select value={edificioId ?? ''} onChange={(e) => cambiarEdificio(e.target.value)} disabled={!opciones} className={claseSelect}>
+                <option value="">Todos los edificios</option>
+                {opciones?.edificios.map((e) => <option key={e.id} value={e.id}>{e.clave ? `${e.clave} · ${e.nombre}` : e.nombre}</option>)}
+              </select>
+            </label>
+            <label className="space-y-1 text-sm font-medium text-slate-700">
+              <span>Espacio</span>
+              <select value={espacioId ?? ''} onChange={(e) => setEspacioId(e.target.value ? Number(e.target.value) : null)} disabled={!opciones} className={claseSelect}>
+                <option value="">Todos los espacios</option>
+                {espaciosDelEdificio.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {edificioId === null ? `${edificioPorId.get(e.edificioId) ?? `Edificio #${e.edificioId}`} · ${e.nombre}` : e.nombre}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {tipo === 'bienes_perdidos_baja' && (
+              <label className="space-y-1 text-sm font-medium text-slate-700">
+                <span>Situación</span>
+                <select value={situacion} onChange={(e) => setSituacion(e.target.value as SituacionBaja)} className={claseSelect}>
+                  {(Object.keys(ETIQUETA_SITUACION) as SituacionBaja[]).map((s) => <option key={s} value={s}>{ETIQUETA_SITUACION[s]}</option>)}
+                </select>
+              </label>
+            )}
+            {tipo === 'resguardos_profesor' && (
+              <label className="space-y-1 text-sm font-medium text-slate-700">
+                <span>Profesor</span>
+                <select value={profesorId ?? ''} onChange={(e) => setProfesorId(e.target.value ? Number(e.target.value) : null)} disabled={!opciones} className={claseSelect}>
+                  <option value="">Todos los profesores</option>
+                  {opciones?.profesores.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
+          <button
+            type="button"
+            onClick={() => void generar()}
+            disabled={!opciones || generando}
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {generando ? <Loader2 className="h-4 w-4 animate-spin" /> : reporte && !vistaVigente ? <RefreshCw className="h-4 w-4" /> : <Table2 className="h-4 w-4" />}
+            {reporte && !vistaVigente ? 'Actualizar vista previa' : 'Generar vista previa'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void descargar()}
+            disabled={!vistaVigente || generando || descargando}
+            title={reporte && !vistaVigente ? 'Cambiaste el reporte o los filtros: actualiza la vista previa antes de descargar.' : undefined}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {descargando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            Descargar PDF
+          </button>
+          {!opciones && !errorOpciones && <span className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Cargando filtros…</span>}
+          {reporte && !vistaVigente && !generando && (
+            <span className="text-sm text-amber-700">Cambiaste el reporte o los filtros: actualiza la vista previa para descargar.</span>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <AlertCircle className="h-4 w-4 shrink-0" />{error}
+        </div>
+      )}
+
+      {/* Vista previa */}
+      {!datos ? (
+        <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center">
+          <Table2 className="h-8 w-8 text-slate-300" />
+          <p className="text-sm font-medium text-slate-700">{infoTipo?.nombre}</p>
+          <p className="max-w-md text-sm text-slate-500">Elige los filtros y pulsa “Generar vista previa” para revisar el reporte antes de descargarlo.</p>
+        </div>
+      ) : (
+        <section className={`space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition ${vistaVigente ? '' : 'opacity-60'}`} aria-label="Vista previa del reporte">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">{CATALOGO_REPORTES.find((r) => r.tipo === datos.tipo)?.nombre}</h2>
+            <p className="text-xs text-slate-500">{datos.filtros.map((d) => `${d.etiqueta}: ${d.valor}`).join(' · ')}</p>
+          </div>
+
+          <dl className="flex flex-wrap gap-2">
+            {datos.resumen.map((d) => (
+              <div key={d.etiqueta} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+                <dt className="text-xs text-slate-500">{d.etiqueta}</dt>
+                <dd className="text-sm font-semibold text-slate-900">{d.valor}</dd>
+              </div>
+            ))}
+          </dl>
+
+          {datos.totalFilas > MAX_FILAS_VISTA_PREVIA && (
+            <p className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-800">
+              La vista previa muestra las primeras {MAX_FILAS_VISTA_PREVIA} de {datos.totalFilas} filas. El PDF incluye todas.
+            </p>
+          )}
+
+          <div className="max-h-[60vh] overflow-auto rounded-xl border border-slate-200">
+            <table className="min-w-full text-left text-sm">
+              <thead className="sticky top-0 bg-emerald-700 text-white">
+                <tr>
+                  {datos.columnas.map((c) => (
+                    <th key={c.titulo} scope="col" className={`whitespace-nowrap px-3 py-2 font-semibold ${c.alinear === 'right' ? 'text-right' : ''}`}>{c.titulo}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {datos.totalFilas === 0 ? (
+                  <tr><td colSpan={datos.columnas.length} className="px-3 py-8 text-center italic text-slate-500">No hay registros con los filtros seleccionados.</td></tr>
+                ) : vistaPrevia.map((fila, i) => (
+                  'grupo' in fila ? (
+                    <tr key={`g${i}`} className="bg-slate-100">
+                      <th colSpan={datos.columnas.length} scope="colgroup" className="px-3 py-1.5 text-left text-xs font-semibold text-slate-800">{fila.grupo}</th>
+                    </tr>
+                  ) : (
+                    <tr key={i} className="odd:bg-white even:bg-slate-50/70">
+                      {fila.celdas.map((celda, j) => (
+                        <td key={j} className={`whitespace-pre-line px-3 py-1.5 align-top text-slate-700 ${datos.columnas[j]?.alinear === 'right' ? 'text-right' : ''}`}>{celda}</td>
+                      ))}
+                    </tr>
+                  )
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
