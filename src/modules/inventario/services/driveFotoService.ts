@@ -127,9 +127,8 @@ export interface ResultadoSubidaDrive {
 }
 
 /**
- * Envía una fotografía a la Edge Function de Google Drive cuando esté configurada.
- * NOTA: Actualmente la Edge Function está pendiente de configuración en Supabase
- * (variable opcional `VITE_DRIVE_EDGE_FUNCTION`).
+ * Envía una fotografía a la Edge Function autenticada de Google Drive.
+ * La URL/nombre de la función se configura en `VITE_DRIVE_EDGE_FUNCTION`.
  */
 export async function subirFotoADrive(
   blob: Blob,
@@ -154,6 +153,17 @@ export async function subirFotoADrive(
     });
 
     if (error) {
+      const contexto = (error as { context?: unknown }).context;
+      if (contexto instanceof Response) {
+        try {
+          const cuerpo = await contexto.clone().json() as { error?: unknown };
+          if (typeof cuerpo.error === 'string' && cuerpo.error.trim()) {
+            return { ok: false, motivo: cuerpo.error };
+          }
+        } catch {
+          // Mantener el mensaje estándar del SDK si el servidor no devuelve JSON.
+        }
+      }
       return {
         ok: false,
         motivo: `Error en la Edge Function de Drive (${DRIVE_FUNCTION_NAME}): ${error.message}`,
