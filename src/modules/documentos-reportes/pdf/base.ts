@@ -52,6 +52,9 @@ export interface Dato {
   completo?: boolean;
 }
 
+/** Fila de una tabla larga: celdas normales, o un título de grupo que ocupa todo el ancho. */
+export type FilaPdf = string[] | { grupo: string };
+
 /** Columna de una tabla larga. */
 export interface ColumnaPdf {
   titulo: string;
@@ -243,6 +246,7 @@ export function tablaDatos(
  *  - repite el encabezado de columnas en cada página,
  *  - dibuja el encabezado reducido del reporte en las páginas siguientes,
  *  - no parte una fila entre dos páginas (salvo que no quepa en una sola),
+ *  - las filas `{ grupo }` se dibujan como título de grupo a todo lo ancho,
  *  - si no hay filas, muestra `textoVacio` en lugar de una tabla vacía.
  * Devuelve la Y final.
  */
@@ -251,7 +255,7 @@ export function tablaLarga(
   autoTable: AutoTable,
   p: {
     columnas: ColumnaPdf[];
-    filas: string[][];
+    filas: FilaPdf[];
     startY: number;
     /** Título que se muestra arriba en las páginas 2 en adelante. */
     tituloContinuacion: string;
@@ -265,7 +269,13 @@ export function tablaLarga(
   });
 
   const cuerpo: RowInput[] = p.filas.length > 0
-    ? p.filas
+    ? p.filas.map((fila): RowInput => (Array.isArray(fila)
+      ? fila
+      : [{
+          content: fila.grupo,
+          colSpan: p.columnas.length,
+          styles: { fontStyle: 'bold', fillColor: COLOR_ETIQUETA, textColor: COLOR_TEXTO, fontSize: 8.5 },
+        } satisfies CellInput]))
     : [[{
         content: p.textoVacio ?? 'No hay registros con los filtros seleccionados.',
         colSpan: p.columnas.length,
