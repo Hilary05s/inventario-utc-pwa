@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, FileText, History, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import { AlertCircle, FileSpreadsheet, FileText, History, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { listarDocumentos, type DocumentoGenerado } from '../services/documentosService';
 import { CATALOGO_REPORTES } from '../services/reportesService';
 import type { FiltrosReporte, TipoReporte } from '../types';
@@ -14,6 +14,8 @@ interface Props {
   recarga: number;
   /** false mientras no estén listas las opciones de los filtros (no se puede regenerar aún). */
   puedeRegenerar: boolean;
+  /** Reportes que el rol puede generar hoy (configuracion_reportes). */
+  tiposPermitidos: TipoReporte[];
   onRegenerar: (tipo: TipoReporte, filtros: FiltrosReporte) => void;
 }
 
@@ -41,7 +43,7 @@ function nombreTipo(d: DocumentoGenerado): string {
 }
 
 /** Pestaña "Documentos generados": historial de reportes descargados, con opción de regenerarlos. */
-export function HistorialDocumentos({ usuarioId, puedeVerTodos, recarga, puedeRegenerar, onRegenerar }: Props) {
+export function HistorialDocumentos({ usuarioId, puedeVerTodos, recarga, puedeRegenerar, tiposPermitidos, onRegenerar }: Props) {
   const [verTodos, setVerTodos] = useState(puedeVerTodos);
   const [recargaLocal, setRecargaLocal] = useState(0);
   const [lista, setLista] = useState<DocumentoGenerado[]>([]);
@@ -140,18 +142,21 @@ export function HistorialDocumentos({ usuarioId, puedeVerTodos, recarga, puedeRe
         <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center">
           <History className="h-8 w-8 text-slate-300" />
           <p className="text-sm font-medium text-slate-700">Todavía no hay documentos generados.</p>
-          <p className="text-sm text-slate-500">Cada PDF que descargues desde “Generar reporte” aparecerá aquí.</p>
+          <p className="text-sm text-slate-500">Cada PDF o Excel que descargues desde “Generar reporte” aparecerá aquí.</p>
         </div>
       ) : (
         <ul className="space-y-2">
           {lista.map((d) => (
             <li key={d.id} className="flex flex-wrap items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-                <FileText className="h-5 w-5" />
+              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${d.formato === 'excel' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
+                {d.formato === 'excel' ? <FileSpreadsheet className="h-5 w-5" /> : <FileText className="h-5 w-5" />}
               </div>
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-baseline gap-x-2">
                   <h3 className="text-sm font-semibold text-slate-900">{nombreTipo(d)}</h3>
+                  {d.formato && (
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase text-slate-600">{d.formato === 'excel' ? 'Excel' : 'PDF'}</span>
+                  )}
                   <span className="break-all font-mono text-xs text-slate-500">{d.nombreArchivo}</span>
                 </div>
                 {d.reporte && d.reporte.filtrosTexto.length > 0 && (
@@ -168,8 +173,10 @@ export function HistorialDocumentos({ usuarioId, puedeVerTodos, recarga, puedeRe
                 <button
                   type="button"
                   onClick={() => d.reporte && onRegenerar(d.reporte.tipo, d.reporte.filtros)}
-                  disabled={!puedeRegenerar}
-                  title="Abre el reporte con los mismos filtros y datos actuales"
+                  disabled={!puedeRegenerar || !tiposPermitidos.includes(d.reporte.tipo)}
+                  title={tiposPermitidos.includes(d.reporte.tipo)
+                    ? 'Abre el reporte con los mismos filtros y datos actuales'
+                    : 'Este reporte ya no está disponible para tu rol'}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <RotateCcw className="h-4 w-4" />

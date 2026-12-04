@@ -75,9 +75,26 @@ export async function crearReporteExcel(r: ReporteTabla): Promise<WorkBook> {
   return libro;
 }
 
-/** Genera y descarga el Excel del reporte, por ejemplo "inventario-general-2026-12-04.xlsx". */
-export async function descargarReporteExcel(r: ReporteTabla): Promise<void> {
+/**
+ * Genera y descarga el Excel del reporte, por ejemplo "inventario-general-2026-12-04.xlsx".
+ * Devuelve el nombre y el tamaño del archivo, para registrarlo en el historial.
+ */
+export async function descargarReporteExcel(r: ReporteTabla): Promise<{ nombre: string; bytes: number }> {
   const XLSX = await import('xlsx');
   const libro = await crearReporteExcel(r);
-  XLSX.writeFile(libro, nombreArchivo(r.archivoBase, new Date(), 'xlsx'), { compression: true });
+  const nombre = nombreArchivo(r.archivoBase, new Date(), 'xlsx');
+  // Se escribe una sola vez en memoria para conocer el tamaño y descargar ese mismo archivo.
+  const datos: ArrayBuffer = XLSX.write(libro, { bookType: 'xlsx', type: 'array', compression: true });
+  const url = URL.createObjectURL(new Blob([datos], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }));
+  const enlace = document.createElement('a');
+  enlace.href = url;
+  enlace.download = nombre;
+  document.body.appendChild(enlace);
+  enlace.click();
+  enlace.remove();
+  // Se libera después, para no cortar la descarga en navegadores lentos.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return { nombre, bytes: datos.byteLength };
 }

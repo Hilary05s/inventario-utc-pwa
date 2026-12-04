@@ -11,6 +11,7 @@ import {
   generarReporte,
 } from '../services/reportesService';
 import { registrarDocumentoReporte } from '../services/documentosService';
+import { cargarReportesPermitidos, type ReportePermitido } from '../services/permisosReportes';
 import type { FiltrosReporte, OpcionesFiltros, ReporteTabla, SituacionBaja, TipoReporte } from '../types';
 
 /** Filas que se dibujan en pantalla; el PDF siempre lleva todas. */
@@ -50,7 +51,7 @@ const claseSelect = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-
 
 /** Pantalla de reportes: elegir reporte, filtrar, revisar la vista previa y descargar el PDF. */
 export function ReportesPage() {
-  const { usuario, hasRole } = useAuth();
+  const { usuario, rolNombre, hasRole } = useAuth();
   const usuarioId = usuario?.id ?? null;
   const [pestana, setPestana] = useState<Pestana>('generar');
   const [recargaHistorial, setRecargaHistorial] = useState(0);
@@ -60,7 +61,17 @@ export function ReportesPage() {
   const [errorOpciones, setErrorOpciones] = useState('');
   const [recargaOpciones, setRecargaOpciones] = useState(0);
 
-  const [tipo, setTipo] = useState<TipoReporte>('inventario_general');
+  // Reportes que el rol puede ver (configuracion_reportes). null = todavía cargando.
+  const [permitidos, setPermitidos] = useState<ReportePermitido[] | null>(null);
+  const [errorPermisos, setErrorPermisos] = useState('');
+  const [recargaPermisos, setRecargaPermisos] = useState(0);
+
+  const [tipoElegido, setTipoElegido] = useState<TipoReporte>('inventario_general');
+  // Si el reporte elegido no está permitido para el rol, se usa el primero que sí lo esté.
+  const tipo: TipoReporte = permitidos?.some((r) => r.tipo === tipoElegido)
+    ? tipoElegido
+    : (permitidos?.[0]?.tipo ?? tipoElegido);
+  const permitido = permitidos?.find((r) => r.tipo === tipo) ?? null;
   const [edificioId, setEdificioId] = useState<number | null>(null);
   const [espacioId, setEspacioId] = useState<number | null>(null);
   const [situacion, setSituacion] = useState<SituacionBaja>('todos');
@@ -79,6 +90,14 @@ export function ReportesPage() {
       .catch((e: unknown) => { if (vigente) setErrorOpciones(mensajeError(e, 'No se pudieron cargar los filtros.')); });
     return () => { vigente = false; };
   }, [recargaOpciones]);
+
+  useEffect(() => {
+    let vigente = true;
+    cargarReportesPermitidos(rolNombre)
+      .then((lista) => { if (vigente) { setPermitidos(lista); setErrorPermisos(''); } })
+      .catch((e: unknown) => { if (vigente) setErrorPermisos(mensajeError(e, 'No se pudo consultar qué reportes tienes disponibles.')); });
+    return () => { vigente = false; };
+  }, [rolNombre, recargaPermisos]);
 
   const filtros: FiltrosReporte = useMemo(
     () => armarFiltros(tipo, edificioId, espacioId, situacion, profesorId),
@@ -123,42 +142,43 @@ export function ReportesPage() {
 
   /** Desde el historial: pone el reporte y los filtros guardados y vuelve a armar la vista previa. */
   const regenerar = (t: TipoReporte, guardados: FiltrosReporte) => {
+    if (!permitidos?.some((r) => r.tipo === t)) return; // el rol ya no tiene ese reporte
     // Si un edificio o espacio ya no existe, se quita ese filtro en lugar de fallar.
     const edificio = opciones?.edificios.some((e) => e.id === guardados.edificioId) ? guardados.edificioId : null;
     const espacio = opciones?.espacios.some((e) => e.id === guardados.espacioId && (edificio === null || e.edificioId === edificio))
       ? guardados.espacioId : null;
     const sit = guardados.situacion ?? 'todos';
     const prof = guardados.profesorId ?? null;
-    setTipo(t); setEdificioId(edificio); setEspacioId(espacio); setSituacion(sit); setProfesorId(prof);
+    setTipoElegido(t); setEdificioId(edificio); setEspacioId(espacio); setSituacion(sit); setProfesorId(prof);
     setPestana('generar');
     void generarCon(t, armarFiltros(t, edificio, espacio, sit, prof));
   };
 
   /** Descarga el reporte de la vista previa (sin volver a consultar) en PDF o en Excel. */
   const descargar = async (formato: 'pdf' | 'excel') => {
-    if (!reporte || !vistaVigente) return;
+    if (!reporte || !vistaVigente || !permitido?.formatos[formato]) return;
     setDescargando(formato); setError(''); setAviso('');
     try {
-      if (formato === 'pdf') {
-        const archivo = await descargarReportePdf(reporte.datos);
-        // El PDF ya se descargó: si el registro falla, solo se avisa.
-        if (usuarioId !== null) {
-          try {
-            await registrarDocumentoReporte({
-              usuarioId,
-              reporte: reporte.datos,
-              filtros,
-              nombreArchivo: archivo.nombre,
-              tamanioBytes: archivo.bytes,
-            });
-            setRecargaHistorial((n) => n + 1);
-            setAviso(`Se descargó ${archivo.nombre} y quedó registrado en “Documentos generados”.`);
-          } catch (e) {
-            setError(`El PDF se descargó, pero no se pudo registrar en el historial: ${mensajeError(e, 'error desconocido')}`);
-          }
+      const archivo = formato === 'pdf'
+        ? await descargarReportePdf(reporte.datos)
+        : await descargarReporteExcel(reporte.datos);
+      // El archivo ya se descargó: si el registro falla, solo se avisa.
+      if (usuarioId !== null) {
+        try {
+          await registrarDocumentoReporte({
+            usuarioId,
+            formato,
+            reporte: reporte.datos,
+            filtros,
+            nombreArchivo: archivo.nombre,
+            tamanioBytes: archivo.bytes,
+          });
+          setRecargaHistorial((n) => n + 1);
+          setAviso(`Se descargó ${archivo.nombre} y quedó registrado en “Documentos generados”.`);
+        } catch (e) {
+          const tipoArchivo = formato === 'pdf' ? 'El PDF' : 'El archivo de Excel';
+          setError(`${tipoArchivo} se descargó, pero no se pudo registrar en el historial: ${mensajeError(e, 'error desconocido')}`);
         }
-      } else {
-        await descargarReporteExcel(reporte.datos);
       }
     } catch (e) {
       setError(mensajeError(e, formato === 'pdf' ? 'No se pudo generar el PDF.' : 'No se pudo generar el archivo de Excel.'));
@@ -169,7 +189,27 @@ export function ReportesPage() {
 
   const avisoDesactualizada = 'Cambiaste el reporte o los filtros: actualiza la vista previa antes de descargar.';
 
-  const infoTipo = CATALOGO_REPORTES.find((r) => r.tipo === tipo);
+  const infoTipo = permitido ?? CATALOGO_REPORTES.find((r) => r.tipo === tipo);
+  const nombreReporte = (t: TipoReporte) =>
+    permitidos?.find((r) => r.tipo === t)?.nombre ?? CATALOGO_REPORTES.find((r) => r.tipo === t)?.nombre ?? t;
+
+  // Mientras no se sepa qué reportes puede ver el rol (o si no tiene ninguno), no se ofrece generar.
+  const bloqueoGenerar = errorPermisos ? (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+      <span className="flex items-center gap-2"><AlertCircle className="h-4 w-4 shrink-0" />{errorPermisos}</span>
+      <button type="button" onClick={() => { setErrorPermisos(''); setRecargaPermisos((n) => n + 1); }} className="font-medium underline">Reintentar</button>
+    </div>
+  ) : permitidos === null ? (
+    <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500">
+      <Loader2 className="h-5 w-5 animate-spin" /> Consultando los reportes disponibles para tu rol…
+    </div>
+  ) : permitidos.length === 0 ? (
+    <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center">
+      <FileBarChart2 className="h-8 w-8 text-slate-300" />
+      <p className="text-sm font-medium text-slate-700">Tu rol no tiene reportes disponibles.</p>
+      <p className="max-w-md text-sm text-slate-500">Si necesitas alguno, pide a administración que lo habilite para tu rol.</p>
+    </div>
+  ) : null;
   const datos = reporte?.datos ?? null;
 
   // Filas de la vista previa (con títulos de grupo), recortadas a MAX_FILAS_VISTA_PREVIA filas de datos.
@@ -219,14 +259,17 @@ export function ReportesPage() {
           puedeVerTodos={hasRole(ROLES_HISTORIAL_COMPLETO)}
           recarga={recargaHistorial}
           puedeRegenerar={opciones !== null && !generando}
+          tiposPermitidos={permitidos?.map((r) => r.tipo) ?? []}
           onRegenerar={regenerar}
         />
       )}
 
-      {pestana === 'generar' && (<>
+      {pestana === 'generar' && bloqueoGenerar}
+
+      {pestana === 'generar' && !bloqueoGenerar && (<>
       {/* Elegir reporte */}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="Reporte">
-        {CATALOGO_REPORTES.map((r) => {
+        {(permitidos ?? []).map((r) => {
           const elegido = r.tipo === tipo;
           return (
             <button
@@ -234,7 +277,7 @@ export function ReportesPage() {
               type="button"
               role="radio"
               aria-checked={elegido}
-              onClick={() => setTipo(r.tipo)}
+              onClick={() => setTipoElegido(r.tipo)}
               className={`rounded-2xl border p-4 text-left shadow-sm transition ${elegido ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-900 hover:border-slate-300'}`}
             >
               <div className="flex items-center gap-2 font-semibold"><FileBarChart2 className="h-4 w-4 shrink-0" />{r.nombre}</div>
@@ -301,7 +344,7 @@ export function ReportesPage() {
             {generando ? <Loader2 className="h-4 w-4 animate-spin" /> : reporte && !vistaVigente ? <RefreshCw className="h-4 w-4" /> : <Table2 className="h-4 w-4" />}
             {reporte && !vistaVigente ? 'Actualizar vista previa' : 'Generar vista previa'}
           </button>
-          <button
+          {permitido?.formatos.pdf && <button
             type="button"
             onClick={() => void descargar('pdf')}
             disabled={!vistaVigente || generando || descargando !== null}
@@ -310,8 +353,8 @@ export function ReportesPage() {
           >
             {descargando === 'pdf' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
             Descargar PDF
-          </button>
-          <button
+          </button>}
+          {permitido?.formatos.excel && <button
             type="button"
             onClick={() => void descargar('excel')}
             disabled={!vistaVigente || generando || descargando !== null}
@@ -320,7 +363,7 @@ export function ReportesPage() {
           >
             {descargando === 'excel' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
             Exportar a Excel
-          </button>
+          </button>}
           {!opciones && !errorOpciones && <span className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Cargando filtros…</span>}
           {reporte && !vistaVigente && !generando && (
             <span className="text-sm text-amber-700">Cambiaste el reporte o los filtros: actualiza la vista previa para descargar.</span>
@@ -345,7 +388,7 @@ export function ReportesPage() {
       ) : (
         <section className={`space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition ${vistaVigente ? '' : 'opacity-60'}`} aria-label="Vista previa del reporte">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-lg font-semibold text-slate-900">{CATALOGO_REPORTES.find((r) => r.tipo === datos.tipo)?.nombre}</h2>
+            <h2 className="text-lg font-semibold text-slate-900">{nombreReporte(datos.tipo)}</h2>
             <p className="text-xs text-slate-500">{datos.filtros.map((d) => `${d.etiqueta}: ${d.valor}`).join(' · ')}</p>
           </div>
 

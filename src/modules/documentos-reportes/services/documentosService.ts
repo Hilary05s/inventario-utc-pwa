@@ -28,8 +28,10 @@ interface ContenidoReporte {
   /** Filtros con nombres legibles al momento de generar (los nombres pueden cambiar después). */
   filtrosTexto: Dato[];
   totalFilas: number;
-  formato: 'pdf';
+  formato: FormatoDocumento;
 }
+
+export type FormatoDocumento = 'pdf' | 'excel';
 
 export interface DocumentoGenerado {
   id: number;
@@ -42,6 +44,8 @@ export interface DocumentoGenerado {
   fechaRegistro: string | null;
   generadoPorId: number;
   generadoPorNombre: string;
+  /** Por la extensión del archivo (o por contenido_json); null si no se reconoce. */
+  formato: FormatoDocumento | null;
   /** Solo si es un reporte de este módulo y su contenido_json se puede leer. */
   reporte: { tipo: TipoReporte; filtros: FiltrosReporte; filtrosTexto: Dato[]; totalFilas: number } | null;
 }
@@ -60,9 +64,10 @@ function traducir(e: { message: string; code?: string }): string {
 // Registrar
 // ---------------------------------------------------------------------------
 
-/** Registra en el historial un PDF que se acaba de descargar. */
+/** Registra en el historial un PDF o un Excel que se acaba de descargar. */
 export async function registrarDocumentoReporte(p: {
   usuarioId: number;
+  formato: FormatoDocumento;
   reporte: ReporteTabla;
   filtros: FiltrosReporte;
   nombreArchivo: string;
@@ -81,7 +86,7 @@ export async function registrarDocumentoReporte(p: {
     },
     filtrosTexto: p.reporte.filtros,
     totalFilas: p.reporte.totalFilas,
-    formato: 'pdf',
+    formato: p.formato,
   };
   const titulo = p.reporte.titulo.charAt(0) + p.reporte.titulo.slice(1).toLowerCase();
   const { error } = await supabase.from('documentos_generados').insert({
@@ -128,6 +133,14 @@ function leerContenido(valor: Json | null): DocumentoGenerado['reporte'] {
   };
 }
 
+function formatoDe(f: { archivo_ruta: string; contenido_json: Json | null }): FormatoDocumento | null {
+  const c = f.contenido_json;
+  if (c && typeof c === 'object' && !Array.isArray(c) && (c.formato === 'pdf' || c.formato === 'excel')) return c.formato;
+  if (/\.pdf$/i.test(f.archivo_ruta)) return 'pdf';
+  if (/\.xlsx?$/i.test(f.archivo_ruta)) return 'excel';
+  return null;
+}
+
 type FilaDocumento = {
   id: number;
   titulo: string;
@@ -165,6 +178,7 @@ export async function listarDocumentos(p: {
 
   return ((data ?? []) as unknown as FilaDocumento[]).map((f) => ({
     id: f.id,
+    formato: formatoDe(f),
     titulo: f.titulo,
     tipoDocumento: f.tipo_documento,
     archivoRuta: f.archivo_ruta,
