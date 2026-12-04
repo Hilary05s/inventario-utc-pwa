@@ -100,10 +100,17 @@ async function obtenerTokenDrive(): Promise<string> {
   return cachedToken.value;
 }
 
+/** Elimina los caracteres de control ASCII (U+0000 a U+001F). */
+function quitarCaracteresControl(texto: string): string {
+  let resultado = '';
+  for (let i = 0; i < texto.length; i += 1) {
+    if (texto.charCodeAt(i) > 0x1f) resultado += texto[i];
+  }
+  return resultado;
+}
+
 function nombreSeguro(input: string): string {
-  const cleaned = input
-    .replace(/[\\/]/g, '_')
-    .replace(/[\u0000-\u001f]/g, '')
+  const cleaned = quitarCaracteresControl(input.replace(/[\\/]/g, '_'))
     .trim()
     .slice(0, 160);
   return cleaned || `foto-bien-${Date.now()}.jpg`;
