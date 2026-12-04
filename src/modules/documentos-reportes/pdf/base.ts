@@ -98,10 +98,10 @@ export function fechaEmision(): string {
   });
 }
 
-/** Nombre de archivo con la fecha local: "inventario-general-2026-12-04.pdf". */
-export function nombreArchivo(base: string, fecha = new Date()): string {
+/** Nombre de archivo con la fecha local: "inventario-general-2026-12-04.pdf" (o .xlsx). */
+export function nombreArchivo(base: string, fecha = new Date(), extension: 'pdf' | 'xlsx' = 'pdf'): string {
   const dd = (n: number) => String(n).padStart(2, '0');
-  return `${base}-${fecha.getFullYear()}-${dd(fecha.getMonth() + 1)}-${dd(fecha.getDate())}.pdf`;
+  return `${base}-${fecha.getFullYear()}-${dd(fecha.getMonth() + 1)}-${dd(fecha.getDate())}.${extension}`;
 }
 
 /**

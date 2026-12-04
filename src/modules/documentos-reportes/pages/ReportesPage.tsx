@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Download, FileBarChart2, Loader2, RefreshCw, Table2 } from 'lucide-react';
+import { AlertCircle, Download, FileBarChart2, FileSpreadsheet, Loader2, RefreshCw, Table2 } from 'lucide-react';
+import { descargarReporteExcel } from '../excel/reporteExcel';
 import { descargarReportePdf } from '../pdf/reportePdf';
 import {
   CATALOGO_REPORTES,
@@ -37,7 +38,7 @@ export function ReportesPage() {
 
   const [reporte, setReporte] = useState<{ clave: string; datos: ReporteTabla } | null>(null);
   const [generando, setGenerando] = useState(false);
-  const [descargando, setDescargando] = useState(false);
+  const [descargando, setDescargando] = useState<'pdf' | 'excel' | null>(null);
   const [error, setError] = useState('');
 
   // Listas de edificios, espacios y profesores para los filtros.
@@ -91,17 +92,21 @@ export function ReportesPage() {
     }
   };
 
-  const descargar = async () => {
+  /** Descarga el reporte de la vista previa (sin volver a consultar) en PDF o en Excel. */
+  const descargar = async (formato: 'pdf' | 'excel') => {
     if (!reporte || !vistaVigente) return;
-    setDescargando(true); setError('');
+    setDescargando(formato); setError('');
     try {
-      await descargarReportePdf(reporte.datos);
+      if (formato === 'pdf') await descargarReportePdf(reporte.datos);
+      else await descargarReporteExcel(reporte.datos);
     } catch (e) {
-      setError(mensajeError(e, 'No se pudo generar el PDF.'));
+      setError(mensajeError(e, formato === 'pdf' ? 'No se pudo generar el PDF.' : 'No se pudo generar el archivo de Excel.'));
     } finally {
-      setDescargando(false);
+      setDescargando(null);
     }
   };
+
+  const avisoDesactualizada = 'Cambiaste el reporte o los filtros: actualiza la vista previa antes de descargar.';
 
   const infoTipo = CATALOGO_REPORTES.find((r) => r.tipo === tipo);
   const datos = reporte?.datos ?? null;
@@ -207,13 +212,23 @@ export function ReportesPage() {
           </button>
           <button
             type="button"
-            onClick={() => void descargar()}
-            disabled={!vistaVigente || generando || descargando}
-            title={reporte && !vistaVigente ? 'Cambiaste el reporte o los filtros: actualiza la vista previa antes de descargar.' : undefined}
+            onClick={() => void descargar('pdf')}
+            disabled={!vistaVigente || generando || descargando !== null}
+            title={reporte && !vistaVigente ? avisoDesactualizada : undefined}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {descargando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            {descargando === 'pdf' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
             Descargar PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => void descargar('excel')}
+            disabled={!vistaVigente || generando || descargando !== null}
+            title={reporte && !vistaVigente ? avisoDesactualizada : undefined}
+            className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 shadow-sm hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {descargando === 'excel' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
+            Exportar a Excel
           </button>
           {!opciones && !errorOpciones && <span className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Cargando filtros…</span>}
           {reporte && !vistaVigente && !generando && (
