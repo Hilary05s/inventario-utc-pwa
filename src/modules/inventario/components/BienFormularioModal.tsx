@@ -6,13 +6,12 @@ import {
   ChevronDown,
   ChevronUp,
   CloudOff,
-  Info,
   Loader2,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import { estaDriveConfigurado, procesarFotoArchivo } from '../services/driveFotoService';
+import { procesarFotoArchivo } from '../services/driveFotoService';
 import {
   actualizarBien,
   crearBien,
@@ -130,7 +129,6 @@ export function BienFormularioModal({
     advertencias: string[];
   } | null>(null);
 
-  const driveConfigurado = estaDriveConfigurado();
 
   const espaciosFiltrados = useMemo(
     () =>
@@ -768,23 +766,16 @@ export function BienFormularioModal({
             <div className="space-y-3 rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-slate-900">4. Fotografía del bien</h3>
-                {!driveConfigurado && (
-                  <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
-                    Edge Function Drive pendiente
-                  </span>
-                )}
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
+                  Guardado local en este dispositivo
+                </span>
               </div>
 
-              {!driveConfigurado && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-                  <span>
-                    La Edge Function de Google Drive está pendiente de configurar. Puedes tomar/elegir
-                    una foto (se guardará en IndexedDB para subirla cuando se configure) o pegar un
-                    enlace manualmente en <code>imagen_ruta</code>.
-                  </span>
-                </div>
-              )}
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+                La fotografía se guarda en IndexedDB de este dispositivo y sigue disponible sin
+                conexión. Por ahora no se sube a Supabase ni a Drive; la integración de Drive se
+                agregará después. También puedes pegar un enlace existente en <code>imagen_ruta</code>.
+              </div>
 
               <div className="grid gap-3 sm:grid-cols-[130px_1fr]">
                 <div className="relative flex h-28 items-center justify-center overflow-hidden rounded-xl border border-dashed border-slate-300 bg-slate-50">

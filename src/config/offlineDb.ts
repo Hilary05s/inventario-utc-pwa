@@ -31,10 +31,16 @@ export interface FotoPendiente {
   creadoEn: string;
 }
 
+export interface FotoBienLocal extends Omit<FotoPendiente, 'id' | 'creadoEn'> {
+  clave: string;
+  actualizadoEn: string;
+}
+
 export class InventarioOfflineDB extends Dexie {
   colaSincronizacion!: Table<OperacionPendiente>;
   cacheInventario!: Table<CacheInventarioEntry>;
   fotosPendientes!: Table<FotoPendiente>;
+  fotosBienesLocales!: Table<FotoBienLocal>;
 
   constructor() {
     super('InventarioUTCOffline');
@@ -45,6 +51,12 @@ export class InventarioOfflineDB extends Dexie {
       colaSincronizacion: '++id, tabla, creadoEn, localTempId',
       cacheInventario: 'clave, actualizadoEn',
       fotosPendientes: '++id, creadoEn',
+    });
+    this.version(3).stores({
+      colaSincronizacion: '++id, tabla, creadoEn, localTempId',
+      cacheInventario: 'clave, actualizadoEn',
+      fotosPendientes: '++id, creadoEn',
+      fotosBienesLocales: 'clave, actualizadoEn',
     });
   }
 }

@@ -1,4 +1,4 @@
-import { offlineDb, type FotoPendiente } from '../../../config/offlineDb';
+import { offlineDb, type FotoBienLocal, type FotoPendiente } from '../../../config/offlineDb';
 import { supabase } from '../../../config/supabase';
 
 const DRIVE_FUNCTION_NAME = (
@@ -117,6 +117,33 @@ export async function obtenerFotoPendiente(id: number): Promise<FotoPendiente | 
 
 export async function eliminarFotoPendiente(id: number): Promise<void> {
   await offlineDb.fotosPendientes.delete(id);
+}
+
+export async function guardarFotoBienLocal(clave: string, foto: {
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+  previewDataUrl: string;
+}): Promise<void> {
+  await offlineDb.fotosBienesLocales.put({
+    clave,
+    ...foto,
+    actualizadoEn: new Date().toISOString(),
+  });
+}
+
+export async function obtenerFotosBienesLocales(): Promise<Map<string, FotoBienLocal>> {
+  const fotos = await offlineDb.fotosBienesLocales.toArray();
+  return new Map(fotos.map((foto) => [foto.clave, foto]));
+}
+
+export async function migrarFotoBienLocal(origen: string, destino: string): Promise<void> {
+  const foto = await offlineDb.fotosBienesLocales.get(origen);
+  if (!foto) return;
+  await offlineDb.transaction('rw', offlineDb.fotosBienesLocales, async () => {
+    await offlineDb.fotosBienesLocales.put({ ...foto, clave: destino, actualizadoEn: new Date().toISOString() });
+    await offlineDb.fotosBienesLocales.delete(origen);
+  });
 }
 
 export interface ResultadoSubidaDrive {

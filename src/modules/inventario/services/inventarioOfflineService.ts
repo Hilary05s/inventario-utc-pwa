@@ -8,8 +8,7 @@ import type { BienInsert, BienUpdate, CatalogosInventario } from '../types';
 import { traducirErrorSupabase } from '../utils';
 import {
   eliminarFotoPendiente,
-  obtenerFotoPendiente,
-  subirFotoADrive,
+  migrarFotoBienLocal,
 } from './driveFotoService';
 
 export const CLAVE_CACHE_BIENES = 'bienes_snapshot';
@@ -198,33 +197,17 @@ export async function sincronizarColaInventario(): Promise<ResultadoSincronizaci
     if (op.id === undefined) continue;
     const payload = { ...op.payload };
 
-    // Intentar subir la foto pendiente si existe y la Edge Function de Drive está configurada
-    let fotoEliminable: number | null = null;
-    if (op.fotoPendienteId) {
-      const foto = await obtenerFotoPendiente(op.fotoPendienteId);
-      if (foto) {
-        const resDrive = await subirFotoADrive(foto.blob, foto.fileName);
-        if (resDrive.ok && resDrive.url) {
-          payload.imagen_ruta = resDrive.url;
-          fotoEliminable = op.fotoPendienteId;
-        } else if (resDrive.pendiente) {
-          advertencias.push(
-            `Bien "${op.resumen ?? 'sin descripción'}": sincronizado en BD, pero la fotografía sigue pendiente porque Google Drive Edge Function no está configurada.`,
-          );
-        } else if (resDrive.motivo) {
-          advertencias.push(resDrive.motivo);
-        }
-      }
-    }
-
     try {
       if (op.accion === 'INSERT') {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('bienes')
           .insert(payload as unknown as BienInsert)
           .select('id')
           .single();
         if (error) throw new Error(traducirErrorSupabase(error));
+        if (op.localTempId && typeof data.id === 'number') {
+          await migrarFotoBienLocal(`tmp:${op.localTempId}`, `bien:${data.id}`);
+        }
       } else {
         if (!op.targetId) {
           throw new Error('Falta el ID del bien a actualizar en la cola offline.');
@@ -244,9 +227,7 @@ export async function sincronizarColaInventario(): Promise<ResultadoSincronizaci
       }
 
       await offlineDb.colaSincronizacion.delete(op.id);
-      if (fotoEliminable !== null) {
-        await eliminarFotoPendiente(fotoEliminable);
-      }
+      if (op.fotoPendienteId) await eliminarFotoPendiente(op.fotoPendienteId);
       sincronizados += 1;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error al sincronizar operación.';

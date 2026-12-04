@@ -33,8 +33,8 @@ import {
   validarNumInventarioInterno,
 } from '../utils';
 import {
-  guardarFotoPendienteOffline,
-  subirFotoADrive,
+  guardarFotoBienLocal,
+  obtenerFotosBienesLocales,
 } from './driveFotoService';
 import {
   actualizarAltaPendienteOffline,
@@ -186,6 +186,7 @@ async function mezclarConColaOffline(
   catalogos: CatalogosInventario,
 ): Promise<BienVista[]> {
   const pendientes = await listarOperacionesPendientesBienes();
+  const fotosLocales = await obtenerFotosBienesLocales();
   const fotoIds = pendientes
     .map((p) => p.fotoPendienteId)
     .filter((id): id is number => id !== undefined);
@@ -206,12 +207,16 @@ async function mezclarConColaOffline(
     const id = Number(raw.id);
     const pendingUpdate = updatesPorId.get(id);
     if (!pendingUpdate) {
-      return construirBienVista(
+      const vista = construirBienVista(
         raw,
         catalogos,
         snapshot.prestamosActivosPorBien,
         snapshot.resguardosActivosPorBien,
       );
+      return {
+        ...vista,
+        fotoPendientePreview: fotosLocales.get(`bien:${id}`)?.previewDataUrl,
+      };
     }
     const fusionado = { ...raw, ...pendingUpdate.payload };
     const vista = construirBienVista(
@@ -227,7 +232,7 @@ async function mezclarConColaOffline(
       ...vista,
       pendienteSincronizar: true,
       ultimoErrorSync: pendingUpdate.ultimoError,
-      fotoPendientePreview: foto?.previewDataUrl,
+      fotoPendientePreview: fotosLocales.get(`bien:${id}`)?.previewDataUrl ?? foto?.previewDataUrl,
     };
   });
 
@@ -246,7 +251,8 @@ async function mezclarConColaOffline(
         localTempId: op.localTempId,
         pendienteSincronizar: true,
         ultimoErrorSync: op.ultimoError,
-        fotoPendientePreview: foto?.previewDataUrl,
+        fotoPendientePreview:
+          fotosLocales.get(`tmp:${op.localTempId ?? ''}`)?.previewDataUrl ?? foto?.previewDataUrl,
       };
     })
     .reverse();
@@ -569,16 +575,12 @@ export async function crearBien(p: {
   const payload = construirPayloadDesdeFormulario(p.values, p.actorId, true);
   const advertencias: string[] = [];
 
-  const guardarOffline = async (fotoId?: number): Promise<ResultadoGuardadoBien> => {
-    let fotoPendienteId = fotoId;
-    if (!fotoPendienteId && p.fotoLocal) {
-      fotoPendienteId = await guardarFotoPendienteOffline(p.fotoLocal);
-    }
+  const guardarOffline = async (): Promise<ResultadoGuardadoBien> => {
     const localTempId = await encolarAltaBienOffline({
       payload,
       resumen: `${payload.num_inventario_interno} · ${payload.descripcion}`,
-      fotoPendienteId,
     });
+    if (p.fotoLocal) await guardarFotoBienLocal(`tmp:${localTempId}`, p.fotoLocal);
     return {
       modo: 'offline',
       localTempId,
@@ -593,24 +595,7 @@ export async function crearBien(p: {
     return guardarOffline();
   }
 
-  let fotoPendienteId: number | undefined;
-  if (p.fotoLocal) {
-    const resDrive = await subirFotoADrive(p.fotoLocal.blob, p.fotoLocal.fileName);
-    if (resDrive.ok && resDrive.url) {
-      payload.imagen_ruta = resDrive.url;
-    } else if (resDrive.pendiente) {
-      fotoPendienteId = await guardarFotoPendienteOffline(p.fotoLocal);
-      advertencias.push(
-        resDrive.motivo ??
-          'Edge Function de Google Drive pendiente: la foto quedó guardada localmente.',
-      );
-    } else if (resDrive.motivo) {
-      fotoPendienteId = await guardarFotoPendienteOffline(p.fotoLocal);
-      advertencias.push(
-        `No se pudo subir la foto a Drive (${resDrive.motivo}); se conservó en el dispositivo.`,
-      );
-    }
-  }
+  if (p.fotoLocal) payload.imagen_ruta = null;
 
   try {
     const { data, error } = await supabase
@@ -623,6 +608,7 @@ export async function crearBien(p: {
       throw new Error(traducirErrorSupabase(error));
     }
 
+    if (p.fotoLocal) await guardarFotoBienLocal(`bien:${(data as BienRow).id}`, p.fotoLocal);
     return {
       modo: 'online',
       bien: data as BienRow,
@@ -630,7 +616,7 @@ export async function crearBien(p: {
     };
   } catch (err) {
     if (esErrorDeRed(err)) {
-      return guardarOffline(fotoPendienteId);
+      return guardarOffline();
     }
     throw err;
   }
@@ -647,9 +633,8 @@ export async function actualizarBien(p: {
 
   // Si es un registro aún pendiente de sincronizar (alta offline), actualizamos su entrada en Dexie
   if (p.bien.localTempId) {
-    let fotoPendienteId: number | undefined;
     if (p.fotoLocal) {
-      fotoPendienteId = await guardarFotoPendienteOffline(p.fotoLocal);
+      await guardarFotoBienLocal(`tmp:${p.bien.localTempId}`, p.fotoLocal);
     }
     const existentePayload = {
       ...payload,
@@ -662,7 +647,6 @@ export async function actualizarBien(p: {
       localTempId: p.bien.localTempId,
       payload: existentePayload,
       resumen: `${payload.num_inventario_interno} · ${payload.descripcion}`,
-      fotoPendienteId,
     });
     if (!ok) {
       throw new Error('No se encontró la operación pendiente en la cola local.');
@@ -678,16 +662,12 @@ export async function actualizarBien(p: {
     ...payload,
   };
 
-  const guardarOffline = async (fotoId?: number): Promise<ResultadoGuardadoBien> => {
-    let fotoPendienteId = fotoId;
-    if (!fotoPendienteId && p.fotoLocal) {
-      fotoPendienteId = await guardarFotoPendienteOffline(p.fotoLocal);
-    }
+  const guardarOffline = async (): Promise<ResultadoGuardadoBien> => {
+    if (p.fotoLocal) await guardarFotoBienLocal(`bien:${p.bien.id}`, p.fotoLocal);
     await encolarEdicionBienOffline({
       bienId: p.bien.id,
       payload: updatePayload,
       resumen: `${p.values.numInventarioInterno} · ${p.values.descripcion}`,
-      fotoPendienteId,
     });
     return {
       modo: 'offline',
@@ -702,18 +682,7 @@ export async function actualizarBien(p: {
     return guardarOffline();
   }
 
-  let fotoPendienteId: number | undefined;
-  if (p.fotoLocal) {
-    const resDrive = await subirFotoADrive(p.fotoLocal.blob, p.fotoLocal.fileName);
-    if (resDrive.ok && resDrive.url) {
-      updatePayload.imagen_ruta = resDrive.url;
-    } else {
-      fotoPendienteId = await guardarFotoPendienteOffline(p.fotoLocal);
-      if (resDrive.motivo) {
-        advertencias.push(resDrive.motivo);
-      }
-    }
-  }
+  if (p.fotoLocal) updatePayload.imagen_ruta = null;
 
   try {
     const { data, error } = await supabase
@@ -727,6 +696,7 @@ export async function actualizarBien(p: {
       throw new Error(traducirErrorSupabase(error));
     }
 
+    if (p.fotoLocal) await guardarFotoBienLocal(`bien:${p.bien.id}`, p.fotoLocal);
     return {
       modo: 'online',
       bien: data as BienRow,
@@ -734,7 +704,7 @@ export async function actualizarBien(p: {
     };
   } catch (err) {
     if (esErrorDeRed(err)) {
-      return guardarOffline(fotoPendienteId);
+      return guardarOffline();
     }
     throw err;
   }
