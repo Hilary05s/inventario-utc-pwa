@@ -45,8 +45,14 @@ export async function crearReportePdf(r: ReporteTabla): Promise<jsPDF> {
   return doc;
 }
 
-/** Genera y descarga el PDF del reporte, por ejemplo "inventario-general-2026-12-04.pdf". */
-export async function descargarReportePdf(r: ReporteTabla): Promise<void> {
+/**
+ * Genera y descarga el PDF del reporte, por ejemplo "inventario-general-2026-12-04.pdf".
+ * Devuelve el nombre y el tamaño del archivo, para registrarlo en el historial.
+ */
+export async function descargarReportePdf(r: ReporteTabla): Promise<{ nombre: string; bytes: number }> {
   const doc = await crearReportePdf(r);
-  doc.save(nombreArchivo(r.archivoBase));
+  const nombre = nombreArchivo(r.archivoBase);
+  const bytes = doc.output('arraybuffer').byteLength;
+  doc.save(nombre);
+  return { nombre, bytes };
 }

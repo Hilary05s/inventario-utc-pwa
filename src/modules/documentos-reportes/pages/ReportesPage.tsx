@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Download, FileBarChart2, FileSpreadsheet, Loader2, RefreshCw, Table2 } from 'lucide-react';
+import { AlertCircle, Download, FileBarChart2, FileSpreadsheet, History, Loader2, RefreshCw, Table2 } from 'lucide-react';
+import { useAuth } from '../../auth-usuarios';
+import { HistorialDocumentos } from '../components/HistorialDocumentos';
 import { descargarReporteExcel } from '../excel/reporteExcel';
 import { descargarReportePdf } from '../pdf/reportePdf';
 import {
@@ -8,6 +10,7 @@ import {
   ETIQUETA_SITUACION,
   generarReporte,
 } from '../services/reportesService';
+import { registrarDocumentoReporte } from '../services/documentosService';
 import type { FiltrosReporte, OpcionesFiltros, ReporteTabla, SituacionBaja, TipoReporte } from '../types';
 
 /** Filas que se dibujan en pantalla; el PDF siempre lleva todas. */
@@ -22,10 +25,37 @@ function claveDe(tipo: TipoReporte, f: FiltrosReporte): string {
   return JSON.stringify([tipo, f.edificioId, f.espacioId, f.situacion ?? null, f.profesorId ?? null]);
 }
 
+/** Filtros que aplican al tipo de reporte (los que no le corresponden quedan sin definir). */
+function armarFiltros(
+  tipo: TipoReporte,
+  edificioId: number | null,
+  espacioId: number | null,
+  situacion: SituacionBaja,
+  profesorId: number | null,
+): FiltrosReporte {
+  return {
+    edificioId,
+    espacioId,
+    situacion: tipo === 'bienes_perdidos_baja' ? situacion : undefined,
+    profesorId: tipo === 'resguardos_profesor' ? profesorId : undefined,
+  };
+}
+
+/** Roles que ven el historial de documentos de todos los usuarios. */
+const ROLES_HISTORIAL_COMPLETO = ['administrador', 'admin', 'secretaria'];
+
+type Pestana = 'generar' | 'historial';
+
 const claseSelect = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 disabled:bg-slate-50 disabled:text-slate-400';
 
 /** Pantalla de reportes: elegir reporte, filtrar, revisar la vista previa y descargar el PDF. */
 export function ReportesPage() {
+  const { usuario, hasRole } = useAuth();
+  const usuarioId = usuario?.id ?? null;
+  const [pestana, setPestana] = useState<Pestana>('generar');
+  const [recargaHistorial, setRecargaHistorial] = useState(0);
+  const [aviso, setAviso] = useState('');
+
   const [opciones, setOpciones] = useState<OpcionesFiltros | null>(null);
   const [errorOpciones, setErrorOpciones] = useState('');
   const [recargaOpciones, setRecargaOpciones] = useState(0);
@@ -50,12 +80,10 @@ export function ReportesPage() {
     return () => { vigente = false; };
   }, [recargaOpciones]);
 
-  const filtros: FiltrosReporte = useMemo(() => ({
-    edificioId,
-    espacioId,
-    situacion: tipo === 'bienes_perdidos_baja' ? situacion : undefined,
-    profesorId: tipo === 'resguardos_profesor' ? profesorId : undefined,
-  }), [tipo, edificioId, espacioId, situacion, profesorId]);
+  const filtros: FiltrosReporte = useMemo(
+    () => armarFiltros(tipo, edificioId, espacioId, situacion, profesorId),
+    [tipo, edificioId, espacioId, situacion, profesorId],
+  );
 
   const claveActual = claveDe(tipo, filtros);
   const vistaVigente = reporte !== null && reporte.clave === claveActual;
@@ -78,12 +106,12 @@ export function ReportesPage() {
     }
   };
 
-  const generar = async () => {
+  const generarCon = async (t: TipoReporte, f: FiltrosReporte) => {
     if (!opciones) return;
-    setGenerando(true); setError('');
-    const clave = claveActual;
+    setGenerando(true); setError(''); setAviso('');
+    const clave = claveDe(t, f);
     try {
-      const datos = await generarReporte(tipo, filtros, opciones);
+      const datos = await generarReporte(t, f, opciones);
       setReporte({ clave, datos });
     } catch (e) {
       setError(mensajeError(e, 'No se pudo generar el reporte.'));
@@ -91,14 +119,47 @@ export function ReportesPage() {
       setGenerando(false);
     }
   };
+  const generar = () => generarCon(tipo, filtros);
+
+  /** Desde el historial: pone el reporte y los filtros guardados y vuelve a armar la vista previa. */
+  const regenerar = (t: TipoReporte, guardados: FiltrosReporte) => {
+    // Si un edificio o espacio ya no existe, se quita ese filtro en lugar de fallar.
+    const edificio = opciones?.edificios.some((e) => e.id === guardados.edificioId) ? guardados.edificioId : null;
+    const espacio = opciones?.espacios.some((e) => e.id === guardados.espacioId && (edificio === null || e.edificioId === edificio))
+      ? guardados.espacioId : null;
+    const sit = guardados.situacion ?? 'todos';
+    const prof = guardados.profesorId ?? null;
+    setTipo(t); setEdificioId(edificio); setEspacioId(espacio); setSituacion(sit); setProfesorId(prof);
+    setPestana('generar');
+    void generarCon(t, armarFiltros(t, edificio, espacio, sit, prof));
+  };
 
   /** Descarga el reporte de la vista previa (sin volver a consultar) en PDF o en Excel. */
   const descargar = async (formato: 'pdf' | 'excel') => {
     if (!reporte || !vistaVigente) return;
-    setDescargando(formato); setError('');
+    setDescargando(formato); setError(''); setAviso('');
     try {
-      if (formato === 'pdf') await descargarReportePdf(reporte.datos);
-      else await descargarReporteExcel(reporte.datos);
+      if (formato === 'pdf') {
+        const archivo = await descargarReportePdf(reporte.datos);
+        // El PDF ya se descargó: si el registro falla, solo se avisa.
+        if (usuarioId !== null) {
+          try {
+            await registrarDocumentoReporte({
+              usuarioId,
+              reporte: reporte.datos,
+              filtros,
+              nombreArchivo: archivo.nombre,
+              tamanioBytes: archivo.bytes,
+            });
+            setRecargaHistorial((n) => n + 1);
+            setAviso(`Se descargó ${archivo.nombre} y quedó registrado en “Documentos generados”.`);
+          } catch (e) {
+            setError(`El PDF se descargó, pero no se pudo registrar en el historial: ${mensajeError(e, 'error desconocido')}`);
+          }
+        }
+      } else {
+        await descargarReporteExcel(reporte.datos);
+      }
     } catch (e) {
       setError(mensajeError(e, formato === 'pdf' ? 'No se pudo generar el PDF.' : 'No se pudo generar el archivo de Excel.'));
     } finally {
@@ -130,9 +191,39 @@ export function ReportesPage() {
       {/* Encabezado */}
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Documentos y Reportes</h1>
-        <p className="text-sm text-slate-500">Genera reportes del inventario, revísalos en pantalla y descárgalos en PDF.</p>
+        <p className="text-sm text-slate-500">Genera reportes del inventario, revísalos en pantalla y descárgalos en PDF o Excel.</p>
       </div>
 
+      {/* Pestañas */}
+      <div className="flex gap-1 border-b border-slate-200" role="tablist" aria-label="Secciones">
+        {([
+          { valor: 'generar', texto: 'Generar reporte', Icono: FileBarChart2 },
+          { valor: 'historial', texto: 'Documentos generados', Icono: History },
+        ] as const).map(({ valor, texto, Icono }) => (
+          <button
+            key={valor}
+            type="button"
+            role="tab"
+            aria-selected={pestana === valor}
+            onClick={() => setPestana(valor)}
+            className={`-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-2 text-sm font-medium ${pestana === valor ? 'border-slate-900 text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
+          >
+            <Icono className="h-4 w-4" />{texto}
+          </button>
+        ))}
+      </div>
+
+      {pestana === 'historial' && usuarioId !== null && (
+        <HistorialDocumentos
+          usuarioId={usuarioId}
+          puedeVerTodos={hasRole(ROLES_HISTORIAL_COMPLETO)}
+          recarga={recargaHistorial}
+          puedeRegenerar={opciones !== null && !generando}
+          onRegenerar={regenerar}
+        />
+      )}
+
+      {pestana === 'generar' && (<>
       {/* Elegir reporte */}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="Reporte">
         {CATALOGO_REPORTES.map((r) => {
@@ -242,6 +333,7 @@ export function ReportesPage() {
           <AlertCircle className="h-4 w-4 shrink-0" />{error}
         </div>
       )}
+      {aviso && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{aviso}</div>}
 
       {/* Vista previa */}
       {!datos ? (
@@ -302,6 +394,7 @@ export function ReportesPage() {
           </div>
         </section>
       )}
+      </>)}
     </div>
   );
 }
