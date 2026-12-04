@@ -8,6 +8,7 @@ import {
   useAuth,
   UsuariosPage,
 } from './modules/auth-usuarios';
+import { AuditoriaPage } from './modules/auditoria';
 import { CatalogosPage, EstructuraFisicaPage } from './modules/catalogos-estructura';
 import { ReportesPage } from './modules/documentos-reportes';
 import { EscanerPage } from './modules/escaner';
@@ -42,17 +43,6 @@ function DashboardInicio() {
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-function ModuloEnConstruccion({ titulo }: { titulo: string }) {
-  return (
-    <div className="mx-auto max-w-3xl rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
-      <h2 className="text-lg font-semibold text-slate-900">{titulo}</h2>
-      <p className="mt-1 text-sm text-slate-500">
-        Módulo en desarrollo. La ruta ya está protegida por rol y permisos.
-      </p>
     </div>
   );
 }
@@ -180,7 +170,7 @@ function App() {
               path="auditoria"
               element={
                 <ProtectedRoute requiredPermissions="auditoria">
-                  <ModuloEnConstruccion titulo="Auditoría" />
+                  <AuditoriaPage />
                 </ProtectedRoute>
               }
             />
