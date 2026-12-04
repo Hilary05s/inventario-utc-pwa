@@ -19,6 +19,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useAuth } from '../../modules/auth-usuarios/useAuth';
+import { CampanaNotificaciones } from '../../modules/notificaciones';
 
 interface MenuItem {
   label: string;
@@ -235,6 +236,7 @@ export function MainLayout({ children }: MainLayoutProps) {
           </div>
 
           <div className="flex items-center gap-3">
+            {hasPermission('notificaciones') && <CampanaNotificaciones usuarioId={usuario?.id ?? null} />}
             <div className="text-right">
               <p className="text-sm font-medium text-slate-900">
                 {usuario ? `${usuario.nombre} ${usuario.apellidos}` : 'Usuario'}
