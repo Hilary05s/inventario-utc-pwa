@@ -1,4 +1,5 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Check,
@@ -40,7 +41,7 @@ import { ETIQUETA_ESTADO, formatearFechaSola, normalizar } from '../utils';
 
 type FiltroEstado = 'todos' | EstadoPrestamo;
 type ModalActivo =
-  | { tipo: 'nuevo' }
+  | { tipo: 'nuevo'; bienId?: number | null }
   | { tipo: 'solicitar' }
   | { tipo: 'activar'; id: number }
   | { tipo: 'devolver'; id: number }
@@ -85,6 +86,7 @@ interface Props {
 }
 
 export function PrestamosPage({ usuarioRealId }: Props = {}) {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { datos, prestamos, cargando, error, recargar } = usePrestamos();
   const enLinea = useEnLinea();
 
@@ -96,6 +98,13 @@ export function PrestamosPage({ usuarioRealId }: Props = {}) {
   const [aviso, setAviso] = useState<Aviso | null>(null);
   const [marcando, setMarcando] = useState(false);
   const [generandoPdf, setGenerandoPdf] = useState(false);
+  useEffect(() => {
+    if (searchParams.get('iniciar') !== '1' || !datos) return;
+    const bienId = Number(sessionStorage.getItem('prestamo:bien-preseleccionado')) || null;
+    setModal({ tipo: 'nuevo', bienId });
+    sessionStorage.removeItem('prestamo:bien-preseleccionado');
+    setSearchParams({}, { replace: true });
+  }, [datos, searchParams, setSearchParams]);
 
   // TEMPORAL: usuario con el que se prueba mientras no exista el login
   const [usuarioSimuladoId, setUsuarioSimuladoId] = useState<number | null>(null);
@@ -579,6 +588,8 @@ export function PrestamosPage({ usuarioRealId }: Props = {}) {
           espacios={datos.espacios}
           usuarios={datos.usuarios}
           enLinea={enLinea}
+          bienInicialId={modal.bienId}
+          solicitanteInicialId={usuarioRealId ?? null}
           onCerrar={() => setModal(null)}
           onConfirmar={async (n) => {
             const folio = await crearPrestamoAdministrativo(n);

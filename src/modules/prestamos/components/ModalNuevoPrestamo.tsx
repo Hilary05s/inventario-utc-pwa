@@ -26,6 +26,8 @@ interface Props {
   espacios: FilaEspacio[];
   usuarios: FilaUsuario[];
   enLinea: boolean;
+  bienInicialId?: number | null;
+  solicitanteInicialId?: number | null;
   onCerrar: () => void;
   onConfirmar: (n: NuevoPrestamoAdministrativo) => Promise<void>;
 }
@@ -43,6 +45,8 @@ export function ModalNuevoPrestamo({
   espacios,
   usuarios,
   enLinea,
+  bienInicialId = null,
+  solicitanteInicialId = null,
   onCerrar,
   onConfirmar,
 }: Props) {
@@ -50,11 +54,14 @@ export function ModalNuevoPrestamo({
   const [hoy] = useState(() => new Date().toLocaleDateString('en-CA'));
 
   const [motivo, setMotivo] = useState<MotivoMovimiento>('prestamo');
-  const [solicitanteId, setSolicitanteId] = useState('');
+  const [solicitanteId, setSolicitanteId] = useState(solicitanteInicialId ? String(solicitanteInicialId) : '');
   const [receptorId, setReceptorId] = useState('');
-  const [origenId, setOrigenId] = useState('');
+  const bienInicial = disponibles.find((b) => b.id === bienInicialId);
+  const [origenId, setOrigenId] = useState(bienInicial?.espacio_id ? String(bienInicial.espacio_id) : '');
   // Bienes marcados y la condición de salida elegida para cada uno
-  const [seleccion, setSeleccion] = useState<Record<number, CondicionBien>>({});
+  const [seleccion, setSeleccion] = useState<Record<number, CondicionBien>>(
+    bienInicial ? { [bienInicial.id]: condicionValida(bienInicial.estado) } : {},
+  );
   const [destinoTipo, setDestinoTipo] = useState<'interno' | 'externo'>('interno');
   const [destinoId, setDestinoId] = useState('');
   const [descripcionExterno, setDescripcionExterno] = useState('');
