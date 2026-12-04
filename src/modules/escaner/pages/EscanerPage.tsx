@@ -18,6 +18,7 @@ type LectorNfc = { scan: (opciones?: OpcionesNfc) => Promise<void>; write: (mess
 type NavegadorNfc = Navigator & { NDEFReader?: new () => LectorNfc };
 
 const CAMPO: Record<CampoCodigo, string> = { qr_codigo: 'QR', codigo_barras: 'código de barras', nfc_uid: 'NFC' };
+const MAX_CANDIDATOS_VINCULAR = 50;
 
 export function EscanerPage() {
   const { usuario, rolNombre, permisos } = useAuth();
@@ -35,6 +36,7 @@ export function EscanerPage() {
   const [camaraActiva, setCamaraActiva] = useState(false);
   const [consulta, setConsulta] = useState(false);
   const [bienPerdida, setBienPerdida] = useState<BienVista | null>(null);
+  const [busquedaVincular, setBusquedaVincular] = useState('');
   const scanner = useRef<Html5Qrcode | null>(null);
   // Un solo controlador para leer o escribir: Web NFC no permite ambas operaciones a la vez de forma útil.
   const controladorNfc = useRef<AbortController | null>(null);
@@ -55,6 +57,17 @@ export function EscanerPage() {
     return bienesConsultables.filter((b) => [b.qrCodigo, b.codigoBarras, b.nfcUid, b.numInventario, b.numInventarioInterno]
       .some((codigo) => codigo && normalizarTexto(codigo) === q));
   }, [bienesConsultables, valor]);
+
+  // Buscador de "Vincular código": cada palabra escrita debe aparecer en el número de
+  // inventario, el número interno, la serie o la descripción (sin distinguir acentos ni mayúsculas).
+  const candidatosVincular = useMemo(() => {
+    const palabras = normalizarTexto(busquedaVincular).split(/\s+/).filter(Boolean);
+    if (!palabras.length) return bienesConsultables;
+    return bienesConsultables.filter((b) => {
+      const texto = normalizarTexto([b.numInventario, b.numInventarioInterno, b.numSerie, b.descripcion].filter(Boolean).join(' '));
+      return palabras.every((p) => texto.includes(p));
+    });
+  }, [bienesConsultables, busquedaVincular]);
   useEffect(() => () => { if (scanner.current?.isScanning) void scanner.current.stop().catch(() => undefined); }, []);
   // Al salir de la página se libera el lector NFC para que no siga escuchando etiquetas.
   useEffect(() => () => { controladorNfc.current?.abort(); controladorNfc.current = null; }, []);
@@ -213,7 +226,18 @@ export function EscanerPage() {
       {!coincidencias.length && puedeEditar && bienesConsultables.length > 0 && <section className="rounded-xl border border-blue-200 bg-blue-50 p-4">
         <h3 className="font-semibold text-blue-950">Vincular este código a un bien existente</h3>
         <p className="mb-3 mt-1 text-sm text-blue-900">Se guardará como {CAMPO[campo]}{enLinea ? '.' : ' y se sincronizará al recuperar conexión.'}</p>
-        <div className="max-h-64 space-y-2 overflow-auto">{bienesConsultables.map((bien) => <button key={bien.localTempId ?? bien.id} onClick={() => void vincular(bien)} className="flex w-full items-center justify-between rounded-lg border border-blue-100 bg-white px-3 py-2 text-left text-sm hover:bg-blue-50"><span>{bien.numInventario ?? bien.numInventarioInterno} · {bien.descripcion}</span><Link2 className="h-4 w-4 shrink-0"/></button>)}</div>
+        <label className="mb-3 block text-sm font-medium text-blue-950">Buscar bien
+          <span className="relative mt-1 block">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/>
+            <input type="search" value={busquedaVincular} onChange={(e) => setBusquedaVincular(e.target.value)} placeholder="Número de inventario, descripción o serie" className="w-full rounded-lg border border-blue-200 bg-white py-2 pl-9 pr-3 text-sm font-normal"/>
+          </span>
+        </label>
+        <div className="max-h-64 space-y-2 overflow-auto">{candidatosVincular.slice(0, MAX_CANDIDATOS_VINCULAR).map((bien) => <button key={bien.localTempId ?? bien.id} onClick={() => void vincular(bien)} className="flex w-full items-center justify-between gap-2 rounded-lg border border-blue-100 bg-white px-3 py-2 text-left text-sm hover:bg-blue-50"><span className="min-w-0"><span className="block">{bien.numInventario ?? bien.numInventarioInterno} · {bien.descripcion}</span>{bien.numSerie && <span className="block text-xs text-slate-500">Serie: {bien.numSerie}</span>}</span><Link2 className="h-4 w-4 shrink-0"/></button>)}</div>
+        <p className="mt-2 text-xs text-blue-900">
+          {!candidatosVincular.length ? 'Ningún bien coincide con la búsqueda.'
+            : candidatosVincular.length > MAX_CANDIDATOS_VINCULAR ? `Mostrando ${MAX_CANDIDATOS_VINCULAR} de ${candidatosVincular.length} bienes; escribe más para acotar.`
+            : `${candidatosVincular.length} ${candidatosVincular.length === 1 ? 'bien' : 'bienes'}.`}
+        </p>
       </section>}
     </section>}
     {bienPerdida && datos && <ModalReportarPerdida
