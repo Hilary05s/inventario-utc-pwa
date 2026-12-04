@@ -11,6 +11,7 @@ import {
 import { CatalogosPage, EstructuraFisicaPage } from './modules/catalogos-estructura';
 import { EscanerPage } from './modules/escaner';
 import { InventarioPage } from './modules/inventario';
+import { NotificacionesPage } from './modules/notificaciones';
 import { PrestamosPage } from './modules/prestamos';
 import { ModuloResguardosMovimientos } from './modules/resguardos-movimientos';
 
@@ -169,7 +170,7 @@ function App() {
               path="notificaciones"
               element={
                 <ProtectedRoute requiredPermissions="notificaciones">
-                  <ModuloEnConstruccion titulo="Notificaciones" />
+                  <NotificacionesPage />
                 </ProtectedRoute>
               }
             />
