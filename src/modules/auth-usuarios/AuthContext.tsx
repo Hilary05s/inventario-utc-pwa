@@ -14,8 +14,40 @@ import {
   type UsuarioSesion,
 } from './types';
 import { AuthContext, type AuthContextValue } from './useAuth';
+import { esErrorDeRed, estaSinConexion } from './offlineHelper';
 
 const LOCAL_SESSION_KEY = 'inventario_utc_session_email';
+const CACHED_PROFILE_KEY = 'inventario_utc_cached_profile';
+
+function guardarPerfilCache(perfil: UsuarioSesion): void {
+  try {
+    localStorage.setItem(CACHED_PROFILE_KEY, JSON.stringify(perfil));
+  } catch {
+    // ignorar si localStorage no está disponible
+  }
+}
+
+function leerPerfilCache(): UsuarioSesion | null {
+  try {
+    const raw = localStorage.getItem(CACHED_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UsuarioSesion;
+    if (parsed && typeof parsed.id === 'number' && typeof parsed.email === 'string') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function limpiarPerfilCache(): void {
+  try {
+    localStorage.removeItem(CACHED_PROFILE_KEY);
+  } catch {
+    // ignorar
+  }
+}
 
 async function sha256Hex(texto: string): Promise<string> {
   if (typeof crypto === 'undefined' || !crypto.subtle) return '';
@@ -142,16 +174,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const inicializar = async () => {
       try {
+        // Si estamos sin internet, restaurar inmediatamente desde la caché local
+        if (estaSinConexion()) {
+          const cached = leerPerfilCache();
+          if (!cancelled) setUsuario(cached);
+          return;
+        }
+
         // 1. Revisar sesión activa en Supabase Auth
         const { data: sessionData } = await supabase.auth.getSession();
         const authEmail = sessionData.session?.user?.email;
 
         if (authEmail) {
-          const { perfil } = await cargarPerfilCompletoPorEmail(authEmail);
+          const { perfil, error } = await cargarPerfilCompletoPorEmail(authEmail);
           if (cancelled) return;
           if (perfil) {
+            guardarPerfilCache(perfil);
             setUsuario(perfil);
             return;
+          }
+          if (error && esErrorDeRed(new Error(error))) {
+            const cached = leerPerfilCache();
+            if (cached) {
+              setUsuario(cached);
+              return;
+            }
           }
           await supabase.auth.signOut();
         }
@@ -159,18 +206,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // 2. Respaldo: sesión local (cuando se valida contra tabla `usuarios`)
         const storedEmail = localStorage.getItem(LOCAL_SESSION_KEY);
         if (storedEmail) {
-          const { perfil } = await cargarPerfilCompletoPorEmail(storedEmail);
+          const { perfil, error } = await cargarPerfilCompletoPorEmail(storedEmail);
           if (cancelled) return;
           if (perfil) {
+            guardarPerfilCache(perfil);
             setUsuario(perfil);
             return;
+          }
+          if (error && esErrorDeRed(new Error(error))) {
+            const cached = leerPerfilCache();
+            if (cached) {
+              setUsuario(cached);
+              return;
+            }
           }
           localStorage.removeItem(LOCAL_SESSION_KEY);
         }
 
+        limpiarPerfilCache();
         if (!cancelled) setUsuario(null);
       } catch (err) {
         console.error('Error restaurando sesión:', err);
+        if (esErrorDeRed(err)) {
+          const cached = leerPerfilCache();
+          if (!cancelled) {
+            setUsuario(cached);
+            return;
+          }
+        }
         if (!cancelled) setUsuario(null);
       } finally {
         if (!cancelled) setLoading(false);
@@ -184,10 +247,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         localStorage.removeItem(LOCAL_SESSION_KEY);
+        limpiarPerfilCache();
         setUsuario(null);
       } else if (event === 'SIGNED_IN' && session?.user?.email) {
         void cargarPerfilCompletoPorEmail(session.user.email).then(({ perfil }) => {
-          if (perfil) setUsuario(perfil);
+          if (perfil) {
+            guardarPerfilCache(perfil);
+            setUsuario(perfil);
+          }
         });
       }
     });
@@ -221,6 +288,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             return { ok: false, error: perfilError ?? 'Perfil no encontrado.' };
           }
           localStorage.removeItem(LOCAL_SESSION_KEY);
+          guardarPerfilCache(perfil);
           setUsuario(perfil);
           return { ok: true };
         }
@@ -279,6 +347,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         localStorage.setItem(LOCAL_SESSION_KEY, perfil.email);
+        guardarPerfilCache(perfil);
         setUsuario(perfil);
         return { ok: true };
       } catch (err) {
@@ -291,6 +360,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     localStorage.removeItem(LOCAL_SESSION_KEY);
+    limpiarPerfilCache();
     try {
       await supabase.auth.signOut();
     } catch (err) {
@@ -300,9 +370,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    if (!usuario) return;
+    if (!usuario || estaSinConexion()) return;
     const { perfil } = await cargarPerfilCompletoPorEmail(usuario.email);
     if (perfil) {
+      guardarPerfilCache(perfil);
       setUsuario(perfil);
     }
   }, [usuario]);

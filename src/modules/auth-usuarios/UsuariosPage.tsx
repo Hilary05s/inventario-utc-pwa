@@ -16,6 +16,14 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '../../config/supabase';
+import {
+  encolarOperacionOffline,
+  esErrorDeRed,
+  estaSinConexion,
+  formatearFechaCache,
+  guardarCacheLocal,
+  leerCacheLocal,
+} from './offlineHelper';
 import { useAuth } from './useAuth';
 import {
   ProfesorIdentificadoresModal,
@@ -56,6 +64,14 @@ interface ContextoResumen {
   carrera: boolean;
 }
 
+interface UsuariosCacheSnapshot {
+  mappedUsers: UsuarioConRol[];
+  rolesList: RolRow[];
+  mapPerfiles: Record<number, ContextoResumen>;
+}
+
+const CACHE_KEY_USUARIOS = 'usuarios_modulo_snapshot';
+
 export function UsuariosPage() {
   const { usuario: usuarioActual, rolNombre } = useAuth();
   const isAdmin = esAdministrador(rolNombre);
@@ -67,6 +83,7 @@ export function UsuariosPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [cacheInfo, setCacheInfo] = useState<string | null>(null);
 
   // Filtros
   const [busqueda, setBusqueda] = useState('');
@@ -92,59 +109,83 @@ export function UsuariosPage() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const fetchDatos = useCallback(async () => {
-    const [usersRes, rolesRes, identRes] = await Promise.all([
-      supabase
-        .from('usuarios')
-        .select('*, roles(*)')
-        .order('apellidos', { ascending: true })
-        .order('nombre', { ascending: true }),
-      supabase.from('roles').select('*').order('nombre', { ascending: true }),
-      supabase
-        .from('profesor_identificadores')
-        .select('usuario_id, contexto, activo')
-        .neq('activo', false),
-    ]);
-
-    if (usersRes.error) throw new Error(usersRes.error.message);
-    if (rolesRes.error) throw new Error(rolesRes.error.message);
-    if (identRes.error) throw new Error(identRes.error.message);
-
-    const mappedUsers: UsuarioConRol[] = (usersRes.data ?? []).map((u) => {
-      const rolObj = Array.isArray(u.roles) ? u.roles[0] : u.roles;
-      const { roles: _ignored, ...rest } = u;
-      void _ignored;
-      return {
-        ...rest,
-        rol: rolObj ?? null,
-      };
-    });
-
-    const mapPerfiles: Record<number, ContextoResumen> = {};
-    for (const row of identRes.data ?? []) {
-      if (!mapPerfiles[row.usuario_id]) {
-        mapPerfiles[row.usuario_id] = { edificio: false, carrera: false };
+  const fetchDatos = useCallback(async (): Promise<
+    UsuariosCacheSnapshot & { desdeCache: boolean; actualizadoEn: string | null }
+  > => {
+    if (estaSinConexion()) {
+      const cached = await leerCacheLocal<UsuariosCacheSnapshot>(CACHE_KEY_USUARIOS);
+      if (cached) {
+        return { ...cached.datos, desdeCache: true, actualizadoEn: cached.actualizadoEn };
       }
-      const ctx = row.contexto.toLowerCase();
-      if (ctx === 'edificio') mapPerfiles[row.usuario_id].edificio = true;
-      if (ctx === 'carrera') mapPerfiles[row.usuario_id].carrera = true;
+      throw new Error('Sin conexión y sin copia local guardada de usuarios.');
     }
 
-    return {
-      mappedUsers,
-      rolesList: rolesRes.data ?? [],
-      mapPerfiles,
-    };
+    try {
+      const [usersRes, rolesRes, identRes] = await Promise.all([
+        supabase
+          .from('usuarios')
+          .select('*, roles(*)')
+          .order('apellidos', { ascending: true })
+          .order('nombre', { ascending: true }),
+        supabase.from('roles').select('*').order('nombre', { ascending: true }),
+        supabase
+          .from('profesor_identificadores')
+          .select('usuario_id, contexto, activo')
+          .neq('activo', false),
+      ]);
+
+      if (usersRes.error) throw new Error(usersRes.error.message);
+      if (rolesRes.error) throw new Error(rolesRes.error.message);
+      if (identRes.error) throw new Error(identRes.error.message);
+
+      const mappedUsers: UsuarioConRol[] = (usersRes.data ?? []).map((u) => {
+        const rolObj = Array.isArray(u.roles) ? u.roles[0] : u.roles;
+        const { roles: _ignored, ...rest } = u;
+        void _ignored;
+        return {
+          ...rest,
+          rol: rolObj ?? null,
+        };
+      });
+
+      const mapPerfiles: Record<number, ContextoResumen> = {};
+      for (const row of identRes.data ?? []) {
+        if (!mapPerfiles[row.usuario_id]) {
+          mapPerfiles[row.usuario_id] = { edificio: false, carrera: false };
+        }
+        const ctx = row.contexto.toLowerCase();
+        if (ctx === 'edificio') mapPerfiles[row.usuario_id].edificio = true;
+        if (ctx === 'carrera') mapPerfiles[row.usuario_id].carrera = true;
+      }
+
+      const snapshot: UsuariosCacheSnapshot = {
+        mappedUsers,
+        rolesList: rolesRes.data ?? [],
+        mapPerfiles,
+      };
+      const actualizadoEn = await guardarCacheLocal(CACHE_KEY_USUARIOS, snapshot);
+      return { ...snapshot, desdeCache: false, actualizadoEn };
+    } catch (err) {
+      if (esErrorDeRed(err)) {
+        const cached = await leerCacheLocal<UsuariosCacheSnapshot>(CACHE_KEY_USUARIOS);
+        if (cached) {
+          return { ...cached.datos, desdeCache: true, actualizadoEn: cached.actualizadoEn };
+        }
+      }
+      throw err;
+    }
   }, []);
 
   const cargarDatos = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const { mappedUsers, rolesList, mapPerfiles } = await fetchDatos();
+      const { mappedUsers, rolesList, mapPerfiles, desdeCache, actualizadoEn } =
+        await fetchDatos();
       setUsuarios(mappedUsers);
       setRoles(rolesList);
       setPerfilesMap(mapPerfiles);
+      setCacheInfo(desdeCache ? actualizadoEn : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al cargar los usuarios.');
     } finally {
@@ -155,11 +196,12 @@ export function UsuariosPage() {
   useEffect(() => {
     let cancelled = false;
     fetchDatos()
-      .then(({ mappedUsers, rolesList, mapPerfiles }) => {
+      .then(({ mappedUsers, rolesList, mapPerfiles, desdeCache, actualizadoEn }) => {
         if (cancelled) return;
         setUsuarios(mappedUsers);
         setRoles(rolesList);
         setPerfilesMap(mapPerfiles);
+        setCacheInfo(desdeCache ? actualizadoEn : null);
         setError(null);
       })
       .catch((err: unknown) => {
@@ -285,6 +327,28 @@ export function UsuariosPage() {
           updatePayload.password_hash = form.password.trim();
         }
 
+        if (estaSinConexion()) {
+          await encolarOperacionOffline({
+            tabla: 'usuarios',
+            accion: 'UPDATE',
+            targetId: editingUser.id,
+            payload: updatePayload,
+            resumen: `Actualizar usuario ${updatePayload.nombre} ${updatePayload.apellidos}`,
+          });
+          const nextUsers = usuarios.map((u) =>
+            u.id === editingUser.id ? { ...u, ...updatePayload, rol: rolSeleccionado } : u,
+          );
+          setUsuarios(nextUsers);
+          await guardarCacheLocal(CACHE_KEY_USUARIOS, {
+            mappedUsers: nextUsers,
+            rolesList: roles,
+            mapPerfiles: perfilesMap,
+          });
+          setFormModalOpen(false);
+          mostrarToast('Usuario actualizado en modo sin conexión (pendiente de sincronizar).');
+          return;
+        }
+
         const { error: updError } = await supabase
           .from('usuarios')
           .update(updatePayload)
@@ -296,18 +360,54 @@ export function UsuariosPage() {
         await cargarDatos();
         mostrarToast('Usuario actualizado correctamente.');
       } else {
+        const insertPayload = {
+          nombre: form.nombre.trim(),
+          apellidos: form.apellidos.trim(),
+          email: emailLimpio,
+          password_hash: form.password.trim(),
+          rol_id: rolSeleccionado.id,
+          puesto: form.puesto.trim() || null,
+          telefono: form.telefono.trim() || null,
+          activo: form.activo,
+        };
+
+        if (estaSinConexion()) {
+          await encolarOperacionOffline({
+            tabla: 'usuarios',
+            accion: 'INSERT',
+            payload: insertPayload,
+            resumen: `Crear usuario ${insertPayload.nombre} ${insertPayload.apellidos}`,
+          });
+          const tempUser: UsuarioConRol = {
+            id: -Date.now(),
+            nombre: insertPayload.nombre,
+            apellidos: insertPayload.apellidos,
+            email: insertPayload.email,
+            password_hash: insertPayload.password_hash,
+            rol_id: insertPayload.rol_id,
+            puesto: insertPayload.puesto,
+            telefono: insertPayload.telefono,
+            activo: insertPayload.activo,
+            creado_en: new Date().toISOString(),
+            actualizado_en: new Date().toISOString(),
+            fecha_hora_registro: new Date().toISOString(),
+            rol: rolSeleccionado,
+          };
+          const nextUsers = [...usuarios, tempUser];
+          setUsuarios(nextUsers);
+          await guardarCacheLocal(CACHE_KEY_USUARIOS, {
+            mappedUsers: nextUsers,
+            rolesList: roles,
+            mapPerfiles: perfilesMap,
+          });
+          setFormModalOpen(false);
+          mostrarToast('Usuario guardado en modo sin conexión (se sincronizará al volver internet).');
+          return;
+        }
+
         const { data: created, error: insError } = await supabase
           .from('usuarios')
-          .insert({
-            nombre: form.nombre.trim(),
-            apellidos: form.apellidos.trim(),
-            email: emailLimpio,
-            password_hash: form.password.trim(),
-            rol_id: rolSeleccionado.id,
-            puesto: form.puesto.trim() || null,
-            telefono: form.telefono.trim() || null,
-            activo: form.activo,
-          })
+          .insert(insertPayload)
           .select('id, nombre, apellidos, email')
           .single();
 
@@ -341,6 +441,31 @@ export function UsuariosPage() {
     setToggling(true);
     try {
       const nuevoEstado = toggleTarget.activo === false;
+
+      if (estaSinConexion()) {
+        await encolarOperacionOffline({
+          tabla: 'usuarios',
+          accion: 'UPDATE',
+          targetId: toggleTarget.id,
+          payload: { activo: nuevoEstado },
+          resumen: `${nuevoEstado ? 'Activar' : 'Desactivar'} usuario ${toggleTarget.nombre}`,
+        });
+        const nextUsers = usuarios.map((u) =>
+          u.id === toggleTarget.id ? { ...u, activo: nuevoEstado } : u,
+        );
+        setUsuarios(nextUsers);
+        await guardarCacheLocal(CACHE_KEY_USUARIOS, {
+          mappedUsers: nextUsers,
+          rolesList: roles,
+          mapPerfiles: perfilesMap,
+        });
+        setToggleTarget(null);
+        mostrarToast(
+          `Estado de ${toggleTarget.nombre} guardado sin conexión (pendiente de sincronizar).`,
+        );
+        return;
+      }
+
       const { error: updError } = await supabase
         .from('usuarios')
         .update({ activo: nuevoEstado })
@@ -400,6 +525,12 @@ export function UsuariosPage() {
       </div>
 
       {/* Notificaciones */}
+      {cacheInfo && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          Mostrando copia local de usuarios (guardada: {formatearFechaCache(cacheInfo)}).
+        </div>
+      )}
+
       {toast && (
         <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           <CheckCircle2 className="h-4 w-4 shrink-0" />

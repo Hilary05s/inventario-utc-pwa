@@ -17,6 +17,14 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '../../config/supabase';
+import {
+  encolarOperacionOffline,
+  esErrorDeRed,
+  estaSinConexion,
+  formatearFechaCache,
+  guardarCacheLocal,
+  leerCacheLocal,
+} from '../auth-usuarios/offlineHelper';
 import { useAuth } from '../auth-usuarios/useAuth';
 import type {
   CatalogoArticuloRow,
@@ -74,6 +82,17 @@ function formatPrecio(valor: number | null): string {
   }).format(valor);
 }
 
+interface CatalogosCacheSnapshot {
+  seriesList: CatalogoSerieRow[];
+  familiasList: CatalogoFamiliaRow[];
+  articulosList: CatalogoArticuloRow[];
+  tiposBienList: TipoBienRow[];
+  marcasList: MarcaRow[];
+  modelosList: ModeloRow[];
+}
+
+const CACHE_KEY_CATALOGOS_BIENES = 'catalogos_bienes_snapshot';
+
 export function CatalogosPage() {
   const { hasPermission } = useAuth();
   const puedeSeriesArticulos = hasPermission('series_familias_articulos');
@@ -85,6 +104,7 @@ export function CatalogosPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [cacheInfo, setCacheInfo] = useState<string | null>(null);
 
   // Datos
   const [series, setSeries] = useState<CatalogoSerieRow[]>([]);
@@ -160,31 +180,53 @@ export function CatalogosPage() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const fetchTodo = useCallback(async () => {
-    const [serRes, famRes, artRes, tbRes, marRes, modRes] = await Promise.all([
-      supabase.from('catalogo_series').select('*').order('codigo', { ascending: true }),
-      supabase.from('catalogo_familias').select('*').order('codigo', { ascending: true }),
-      supabase.from('catalogo_articulos').select('*').order('codigo', { ascending: true }),
-      supabase.from('tipos_bien').select('*').neq('activo', false).order('nombre', { ascending: true }),
-      supabase.from('marcas').select('*').order('nombre', { ascending: true }),
-      supabase.from('modelos').select('*').order('nombre', { ascending: true }),
-    ]);
+  const fetchTodo = useCallback(async (): Promise<
+    CatalogosCacheSnapshot & { desdeCache: boolean; actualizadoEn: string | null }
+  > => {
+    if (estaSinConexion()) {
+      const cached = await leerCacheLocal<CatalogosCacheSnapshot>(CACHE_KEY_CATALOGOS_BIENES);
+      if (cached) {
+        return { ...cached.datos, desdeCache: true, actualizadoEn: cached.actualizadoEn };
+      }
+      throw new Error('Sin conexión y sin copia local guardada de catálogos.');
+    }
 
-    if (serRes.error) throw new Error(`Series: ${serRes.error.message}`);
-    if (famRes.error) throw new Error(`Familias: ${famRes.error.message}`);
-    if (artRes.error) throw new Error(`Artículos: ${artRes.error.message}`);
-    if (tbRes.error) throw new Error(`Tipos de bien: ${tbRes.error.message}`);
-    if (marRes.error) throw new Error(`Marcas: ${marRes.error.message}`);
-    if (modRes.error) throw new Error(`Modelos: ${modRes.error.message}`);
+    try {
+      const [serRes, famRes, artRes, tbRes, marRes, modRes] = await Promise.all([
+        supabase.from('catalogo_series').select('*').order('codigo', { ascending: true }),
+        supabase.from('catalogo_familias').select('*').order('codigo', { ascending: true }),
+        supabase.from('catalogo_articulos').select('*').order('codigo', { ascending: true }),
+        supabase.from('tipos_bien').select('*').neq('activo', false).order('nombre', { ascending: true }),
+        supabase.from('marcas').select('*').order('nombre', { ascending: true }),
+        supabase.from('modelos').select('*').order('nombre', { ascending: true }),
+      ]);
 
-    return {
-      seriesList: serRes.data ?? [],
-      familiasList: famRes.data ?? [],
-      articulosList: artRes.data ?? [],
-      tiposBienList: tbRes.data ?? [],
-      marcasList: marRes.data ?? [],
-      modelosList: modRes.data ?? [],
-    };
+      if (serRes.error) throw new Error(`Series: ${serRes.error.message}`);
+      if (famRes.error) throw new Error(`Familias: ${famRes.error.message}`);
+      if (artRes.error) throw new Error(`Artículos: ${artRes.error.message}`);
+      if (tbRes.error) throw new Error(`Tipos de bien: ${tbRes.error.message}`);
+      if (marRes.error) throw new Error(`Marcas: ${marRes.error.message}`);
+      if (modRes.error) throw new Error(`Modelos: ${modRes.error.message}`);
+
+      const snapshot: CatalogosCacheSnapshot = {
+        seriesList: serRes.data ?? [],
+        familiasList: famRes.data ?? [],
+        articulosList: artRes.data ?? [],
+        tiposBienList: tbRes.data ?? [],
+        marcasList: marRes.data ?? [],
+        modelosList: modRes.data ?? [],
+      };
+      const actualizadoEn = await guardarCacheLocal(CACHE_KEY_CATALOGOS_BIENES, snapshot);
+      return { ...snapshot, desdeCache: false, actualizadoEn };
+    } catch (err) {
+      if (esErrorDeRed(err)) {
+        const cached = await leerCacheLocal<CatalogosCacheSnapshot>(CACHE_KEY_CATALOGOS_BIENES);
+        if (cached) {
+          return { ...cached.datos, desdeCache: true, actualizadoEn: cached.actualizadoEn };
+        }
+      }
+      throw err;
+    }
   }, []);
 
   const recargar = useCallback(async () => {
@@ -198,6 +240,7 @@ export function CatalogosPage() {
       setTiposBien(data.tiposBienList);
       setMarcas(data.marcasList);
       setModelos(data.modelosList);
+      setCacheInfo(data.desdeCache ? data.actualizadoEn : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al cargar los catálogos.');
     } finally {
@@ -216,6 +259,7 @@ export function CatalogosPage() {
         setTiposBien(data.tiposBienList);
         setMarcas(data.marcasList);
         setModelos(data.modelosList);
+        setCacheInfo(data.desdeCache ? data.actualizadoEn : null);
         setError(null);
       })
       .catch((err: unknown) => {
@@ -272,6 +316,69 @@ export function CatalogosPage() {
     });
   }, [modelos, marcaSelId, busquedaModelo]);
 
+  type TablaCatalogo =
+    | 'catalogo_series'
+    | 'catalogo_familias'
+    | 'catalogo_articulos'
+    | 'marcas'
+    | 'modelos';
+
+  const guardarEnTablaCatalogo = async (
+    tabla: TablaCatalogo,
+    payload: Record<string, unknown>,
+    editingId: number | null,
+    resumen: string,
+  ): Promise<'online' | 'offline'> => {
+    if (estaSinConexion()) {
+      await encolarOperacionOffline({
+        tabla,
+        accion: editingId !== null ? 'UPDATE' : 'INSERT',
+        targetId: editingId ?? undefined,
+        payload,
+        resumen,
+      });
+
+      const nowIso = new Date().toISOString();
+      const applyLocal = <T extends { id: number }>(lista: T[]): T[] => {
+        if (editingId !== null) {
+          return lista.map((item) => (item.id === editingId ? { ...item, ...payload } : item));
+        }
+        return [
+          ...lista,
+          { id: -Date.now(), fecha_hora_registro: nowIso, ...payload } as unknown as T,
+        ];
+      };
+
+      const nextSnapshot: CatalogosCacheSnapshot = {
+        seriesList: tabla === 'catalogo_series' ? applyLocal(series) : series,
+        familiasList: tabla === 'catalogo_familias' ? applyLocal(familias) : familias,
+        articulosList: tabla === 'catalogo_articulos' ? applyLocal(articulos) : articulos,
+        tiposBienList: tiposBien,
+        marcasList: tabla === 'marcas' ? applyLocal(marcas) : marcas,
+        modelosList: tabla === 'modelos' ? applyLocal(modelos) : modelos,
+      };
+      setSeries(nextSnapshot.seriesList);
+      setFamilias(nextSnapshot.familiasList);
+      setArticulos(nextSnapshot.articulosList);
+      setMarcas(nextSnapshot.marcasList);
+      setModelos(nextSnapshot.modelosList);
+      await guardarCacheLocal(CACHE_KEY_CATALOGOS_BIENES, nextSnapshot);
+      return 'offline';
+    }
+
+    if (editingId !== null) {
+      const { error: err } = await supabase
+        .from(tabla)
+        .update(payload as never)
+        .eq('id', editingId);
+      if (err) throw new Error(err.message);
+    } else {
+      const { error: err } = await supabase.from(tabla).insert(payload as never);
+      if (err) throw new Error(err.message);
+    }
+    return 'online';
+  };
+
   // ==================== HANDLERS SERIES ====================
   const abrirModalSerie = (row?: CatalogoSerieRow) => {
     setModalError(null);
@@ -306,20 +413,21 @@ export function CatalogosPage() {
         descripcion: serieForm.descripcion.trim() || null,
         activo: serieForm.activo,
       };
-      if (editingSerie) {
-        const { error: err } = await supabase
-          .from('catalogo_series')
-          .update(payload)
-          .eq('id', editingSerie.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Serie actualizada.');
-      } else {
-        const { error: err } = await supabase.from('catalogo_series').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Serie registrada.');
-      }
+      const modo = await guardarEnTablaCatalogo(
+        'catalogo_series',
+        payload,
+        editingSerie?.id ?? null,
+        `${editingSerie ? 'Editar' : 'Crear'} serie ${payload.codigo}`,
+      );
       setSerieModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Serie guardada sin conexión (pendiente de sincronizar).'
+          : editingSerie
+            ? 'Serie actualizada.'
+            : 'Serie registrada.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar serie.');
     } finally {
@@ -370,20 +478,21 @@ export function CatalogosPage() {
         nombre: familiaForm.nombre.trim(),
         activo: familiaForm.activo,
       };
-      if (editingFamilia) {
-        const { error: err } = await supabase
-          .from('catalogo_familias')
-          .update(payload)
-          .eq('id', editingFamilia.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Familia actualizada.');
-      } else {
-        const { error: err } = await supabase.from('catalogo_familias').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Familia registrada.');
-      }
+      const modo = await guardarEnTablaCatalogo(
+        'catalogo_familias',
+        payload,
+        editingFamilia?.id ?? null,
+        `${editingFamilia ? 'Editar' : 'Crear'} familia ${payload.codigo}`,
+      );
       setFamiliaModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Familia guardada sin conexión (pendiente de sincronizar).'
+          : editingFamilia
+            ? 'Familia actualizada.'
+            : 'Familia registrada.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar familia.');
     } finally {
@@ -444,20 +553,21 @@ export function CatalogosPage() {
         num_factura: articuloForm.numFactura.trim() || null,
         imagen_ruta: articuloForm.imagenRuta.trim() || null,
       };
-      if (editingArticulo) {
-        const { error: err } = await supabase
-          .from('catalogo_articulos')
-          .update(payload)
-          .eq('id', editingArticulo.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Artículo actualizado.');
-      } else {
-        const { error: err } = await supabase.from('catalogo_articulos').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Artículo registrado.');
-      }
+      const modo = await guardarEnTablaCatalogo(
+        'catalogo_articulos',
+        payload,
+        editingArticulo?.id ?? null,
+        `${editingArticulo ? 'Editar' : 'Crear'} artículo ${payload.codigo}`,
+      );
       setArticuloModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Artículo guardado sin conexión (pendiente de sincronizar).'
+          : editingArticulo
+            ? 'Artículo actualizado.'
+            : 'Artículo registrado.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar artículo.');
     } finally {
@@ -492,20 +602,21 @@ export function CatalogosPage() {
         descripcion: marcaForm.descripcion.trim() || null,
         activo: marcaForm.activo,
       };
-      if (editingMarca) {
-        const { error: err } = await supabase
-          .from('marcas')
-          .update(payload)
-          .eq('id', editingMarca.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Marca actualizada.');
-      } else {
-        const { error: err } = await supabase.from('marcas').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Marca registrada.');
-      }
+      const modo = await guardarEnTablaCatalogo(
+        'marcas',
+        payload,
+        editingMarca?.id ?? null,
+        `${editingMarca ? 'Editar' : 'Crear'} marca ${payload.nombre}`,
+      );
       setMarcaModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Marca guardada sin conexión (pendiente de sincronizar).'
+          : editingMarca
+            ? 'Marca actualizada.'
+            : 'Marca registrada.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar marca.');
     } finally {
@@ -551,20 +662,21 @@ export function CatalogosPage() {
         descripcion: modeloForm.descripcion.trim() || null,
         activo: modeloForm.activo,
       };
-      if (editingModelo) {
-        const { error: err } = await supabase
-          .from('modelos')
-          .update(payload)
-          .eq('id', editingModelo.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Modelo actualizado.');
-      } else {
-        const { error: err } = await supabase.from('modelos').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Modelo registrado.');
-      }
+      const modo = await guardarEnTablaCatalogo(
+        'modelos',
+        payload,
+        editingModelo?.id ?? null,
+        `${editingModelo ? 'Editar' : 'Crear'} modelo ${payload.nombre}`,
+      );
       setModeloModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Modelo guardado sin conexión (pendiente de sincronizar).'
+          : editingModelo
+            ? 'Modelo actualizado.'
+            : 'Modelo registrado.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar modelo.');
     } finally {
@@ -579,13 +691,26 @@ export function CatalogosPage() {
   ) => {
     setError(null);
     const nuevo = actualActivo === false;
-    const { error: err } = await supabase.from(tabla).update({ activo: nuevo }).eq('id', id);
-    if (err) {
-      setError(`No se pudo cambiar el estado: ${err.message}`);
-      return;
+    try {
+      const modo = await guardarEnTablaCatalogo(
+        tabla,
+        { activo: nuevo },
+        id,
+        `${nuevo ? 'Activar' : 'Desactivar'} registro #${id} en ${tabla}`,
+      );
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Cambio de estado guardado sin conexión (pendiente de sincronizar).'
+          : nuevo
+            ? 'Registro activado.'
+            : 'Registro desactivado.',
+      );
+    } catch (err) {
+      setError(
+        `No se pudo cambiar el estado: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
-    await recargar();
-    mostrarToast(nuevo ? 'Registro activado.' : 'Registro desactivado.');
   };
 
   // Vista previa del código de inventario en el modal de artículos
@@ -619,6 +744,12 @@ export function CatalogosPage() {
       </div>
 
       {/* Notificaciones */}
+      {cacheInfo && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          Mostrando copia local de catálogos (guardada: {formatearFechaCache(cacheInfo)}).
+        </div>
+      )}
+
       {toast && (
         <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           <CheckCircle2 className="h-4 w-4 shrink-0" />

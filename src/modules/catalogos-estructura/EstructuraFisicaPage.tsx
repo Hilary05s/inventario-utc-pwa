@@ -17,6 +17,14 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../config/supabase';
 import {
+  encolarOperacionOffline,
+  esErrorDeRed,
+  estaSinConexion,
+  formatearFechaCache,
+  guardarCacheLocal,
+  leerCacheLocal,
+} from '../auth-usuarios/offlineHelper';
+import {
   NIVELES_ADSCRIPCION,
   TIPOS_ESPACIO,
   type AdscripcionRow,
@@ -73,11 +81,22 @@ interface EspacioForm {
   activo: boolean;
 }
 
+interface EstructuraCacheSnapshot {
+  ads: AdscripcionRow[];
+  dirs: DireccionDepartamentoRow[];
+  cars: CarreraRow[];
+  edifs: EdificioRow[];
+  esps: EspacioRow[];
+}
+
+const CACHE_KEY_ESTRUCTURA = 'estructura_fisica_snapshot';
+
 export function EstructuraFisicaPage() {
   const [tab, setTab] = useState<TabEstructura>('adscripciones');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [cacheInfo, setCacheInfo] = useState<string | null>(null);
 
   // Datos
   const [adscripciones, setAdscripciones] = useState<AdscripcionRow[]>([]);
@@ -165,28 +184,50 @@ export function EstructuraFisicaPage() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const fetchTodo = useCallback(async () => {
-    const [adsRes, dirRes, carRes, edifRes, espRes] = await Promise.all([
-      supabase.from('adscripciones').select('*').order('clave', { ascending: true }),
-      supabase.from('direcciones_departamentos').select('*').order('nombre', { ascending: true }),
-      supabase.from('carreras').select('*').order('nombre', { ascending: true }),
-      supabase.from('edificios').select('*').order('nombre', { ascending: true }),
-      supabase.from('espacios').select('*').order('nombre', { ascending: true }),
-    ]);
+  const fetchTodo = useCallback(async (): Promise<
+    EstructuraCacheSnapshot & { desdeCache: boolean; actualizadoEn: string | null }
+  > => {
+    if (estaSinConexion()) {
+      const cached = await leerCacheLocal<EstructuraCacheSnapshot>(CACHE_KEY_ESTRUCTURA);
+      if (cached) {
+        return { ...cached.datos, desdeCache: true, actualizadoEn: cached.actualizadoEn };
+      }
+      throw new Error('Sin conexión y sin copia local guardada de estructura física.');
+    }
 
-    if (adsRes.error) throw new Error(`Adscripciones: ${adsRes.error.message}`);
-    if (dirRes.error) throw new Error(`Direcciones: ${dirRes.error.message}`);
-    if (carRes.error) throw new Error(`Carreras: ${carRes.error.message}`);
-    if (edifRes.error) throw new Error(`Edificios: ${edifRes.error.message}`);
-    if (espRes.error) throw new Error(`Espacios: ${espRes.error.message}`);
+    try {
+      const [adsRes, dirRes, carRes, edifRes, espRes] = await Promise.all([
+        supabase.from('adscripciones').select('*').order('clave', { ascending: true }),
+        supabase.from('direcciones_departamentos').select('*').order('nombre', { ascending: true }),
+        supabase.from('carreras').select('*').order('nombre', { ascending: true }),
+        supabase.from('edificios').select('*').order('nombre', { ascending: true }),
+        supabase.from('espacios').select('*').order('nombre', { ascending: true }),
+      ]);
 
-    return {
-      ads: adsRes.data ?? [],
-      dirs: dirRes.data ?? [],
-      cars: carRes.data ?? [],
-      edifs: edifRes.data ?? [],
-      esps: espRes.data ?? [],
-    };
+      if (adsRes.error) throw new Error(`Adscripciones: ${adsRes.error.message}`);
+      if (dirRes.error) throw new Error(`Direcciones: ${dirRes.error.message}`);
+      if (carRes.error) throw new Error(`Carreras: ${carRes.error.message}`);
+      if (edifRes.error) throw new Error(`Edificios: ${edifRes.error.message}`);
+      if (espRes.error) throw new Error(`Espacios: ${espRes.error.message}`);
+
+      const snapshot: EstructuraCacheSnapshot = {
+        ads: adsRes.data ?? [],
+        dirs: dirRes.data ?? [],
+        cars: carRes.data ?? [],
+        edifs: edifRes.data ?? [],
+        esps: espRes.data ?? [],
+      };
+      const actualizadoEn = await guardarCacheLocal(CACHE_KEY_ESTRUCTURA, snapshot);
+      return { ...snapshot, desdeCache: false, actualizadoEn };
+    } catch (err) {
+      if (esErrorDeRed(err)) {
+        const cached = await leerCacheLocal<EstructuraCacheSnapshot>(CACHE_KEY_ESTRUCTURA);
+        if (cached) {
+          return { ...cached.datos, desdeCache: true, actualizadoEn: cached.actualizadoEn };
+        }
+      }
+      throw err;
+    }
   }, []);
 
   const recargar = useCallback(async () => {
@@ -199,6 +240,7 @@ export function EstructuraFisicaPage() {
       setCarreras(data.cars);
       setEdificios(data.edifs);
       setEspacios(data.esps);
+      setCacheInfo(data.desdeCache ? data.actualizadoEn : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al cargar la estructura física.');
     } finally {
@@ -216,6 +258,7 @@ export function EstructuraFisicaPage() {
         setCarreras(data.cars);
         setEdificios(data.edifs);
         setEspacios(data.esps);
+        setCacheInfo(data.desdeCache ? data.actualizadoEn : null);
         setError(null);
       })
       .catch((err: unknown) => {
@@ -266,6 +309,68 @@ export function EstructuraFisicaPage() {
       return `${esp.nombre} ${esp.clave ?? ''} ${esp.descripcion ?? ''}`.toLowerCase().includes(q);
     });
   }, [espacios, edificioSeleccionadoId, filtroTipoEspacio, busquedaEspacio]);
+
+  type TablaEstructura =
+    | 'adscripciones'
+    | 'direcciones_departamentos'
+    | 'carreras'
+    | 'edificios'
+    | 'espacios';
+
+  const guardarEnTablaEstructura = async (
+    tabla: TablaEstructura,
+    payload: Record<string, unknown>,
+    editingId: number | null,
+    resumen: string,
+  ): Promise<'online' | 'offline'> => {
+    if (estaSinConexion()) {
+      await encolarOperacionOffline({
+        tabla,
+        accion: editingId !== null ? 'UPDATE' : 'INSERT',
+        targetId: editingId ?? undefined,
+        payload,
+        resumen,
+      });
+
+      const nowIso = new Date().toISOString();
+      const applyLocal = <T extends { id: number }>(lista: T[]): T[] => {
+        if (editingId !== null) {
+          return lista.map((item) => (item.id === editingId ? { ...item, ...payload } : item));
+        }
+        return [
+          ...lista,
+          { id: -Date.now(), fecha_hora_registro: nowIso, ...payload } as unknown as T,
+        ];
+      };
+
+      const nextSnapshot: EstructuraCacheSnapshot = {
+        ads: tabla === 'adscripciones' ? applyLocal(adscripciones) : adscripciones,
+        dirs: tabla === 'direcciones_departamentos' ? applyLocal(direcciones) : direcciones,
+        cars: tabla === 'carreras' ? applyLocal(carreras) : carreras,
+        edifs: tabla === 'edificios' ? applyLocal(edificios) : edificios,
+        esps: tabla === 'espacios' ? applyLocal(espacios) : espacios,
+      };
+      setAdscripciones(nextSnapshot.ads);
+      setDirecciones(nextSnapshot.dirs);
+      setCarreras(nextSnapshot.cars);
+      setEdificios(nextSnapshot.edifs);
+      setEspacios(nextSnapshot.esps);
+      await guardarCacheLocal(CACHE_KEY_ESTRUCTURA, nextSnapshot);
+      return 'offline';
+    }
+
+    if (editingId !== null) {
+      const { error: err } = await supabase
+        .from(tabla)
+        .update(payload as never)
+        .eq('id', editingId);
+      if (err) throw new Error(err.message);
+    } else {
+      const { error: err } = await supabase.from(tabla).insert(payload as never);
+      if (err) throw new Error(err.message);
+    }
+    return 'online';
+  };
 
   // ==================== HANDLERS ADSCRIPCIONES ====================
   const abrirModalAds = (row?: AdscripcionRow) => {
@@ -322,21 +427,21 @@ export function EstructuraFisicaPage() {
         activo: adsForm.activo,
       };
 
-      if (editingAds) {
-        const { error: err } = await supabase
-          .from('adscripciones')
-          .update(payload)
-          .eq('id', editingAds.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Adscripción actualizada.');
-      } else {
-        const { error: err } = await supabase.from('adscripciones').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Adscripción registrada.');
-      }
-
+      const modo = await guardarEnTablaEstructura(
+        'adscripciones',
+        payload,
+        editingAds?.id ?? null,
+        `${editingAds ? 'Editar' : 'Crear'} adscripción ${payload.clave}`,
+      );
       setAdsModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Adscripción guardada sin conexión (pendiente de sincronizar).'
+          : editingAds
+            ? 'Adscripción actualizada.'
+            : 'Adscripción registrada.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar adscripción.');
     } finally {
@@ -377,20 +482,21 @@ export function EstructuraFisicaPage() {
         adscripcion_id: Number(dirForm.adscripcionId),
         activo: dirForm.activo,
       };
-      if (editingDir) {
-        const { error: err } = await supabase
-          .from('direcciones_departamentos')
-          .update(payload)
-          .eq('id', editingDir.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Dirección / Departamento actualizado.');
-      } else {
-        const { error: err } = await supabase.from('direcciones_departamentos').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Dirección / Departamento registrado.');
-      }
+      const modo = await guardarEnTablaEstructura(
+        'direcciones_departamentos',
+        payload,
+        editingDir?.id ?? null,
+        `${editingDir ? 'Editar' : 'Crear'} dirección ${payload.nombre}`,
+      );
       setDirModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Dirección guardada sin conexión (pendiente de sincronizar).'
+          : editingDir
+            ? 'Dirección / Departamento actualizado.'
+            : 'Dirección / Departamento registrado.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar dirección.');
     } finally {
@@ -439,20 +545,21 @@ export function EstructuraFisicaPage() {
         adscripcion_id: Number(carreraForm.adscripcionId),
         activo: carreraForm.activo,
       };
-      if (editingCarrera) {
-        const { error: err } = await supabase
-          .from('carreras')
-          .update(payload)
-          .eq('id', editingCarrera.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Carrera actualizada.');
-      } else {
-        const { error: err } = await supabase.from('carreras').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Carrera registrada.');
-      }
+      const modo = await guardarEnTablaEstructura(
+        'carreras',
+        payload,
+        editingCarrera?.id ?? null,
+        `${editingCarrera ? 'Editar' : 'Crear'} carrera ${payload.nombre}`,
+      );
       setCarreraModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Carrera guardada sin conexión (pendiente de sincronizar).'
+          : editingCarrera
+            ? 'Carrera actualizada.'
+            : 'Carrera registrada.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar carrera.');
     } finally {
@@ -507,20 +614,21 @@ export function EstructuraFisicaPage() {
         num_adscripcion: edifForm.numAdscripcion.trim() || null,
         activo: edifForm.activo,
       };
-      if (editingEdif) {
-        const { error: err } = await supabase
-          .from('edificios')
-          .update(payload)
-          .eq('id', editingEdif.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Edificio actualizado.');
-      } else {
-        const { error: err } = await supabase.from('edificios').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Edificio registrado.');
-      }
+      const modo = await guardarEnTablaEstructura(
+        'edificios',
+        payload,
+        editingEdif?.id ?? null,
+        `${editingEdif ? 'Editar' : 'Crear'} edificio ${payload.nombre}`,
+      );
       setEdifModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Edificio guardado sin conexión (pendiente de sincronizar).'
+          : editingEdif
+            ? 'Edificio actualizado.'
+            : 'Edificio registrado.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar edificio.');
     } finally {
@@ -576,20 +684,21 @@ export function EstructuraFisicaPage() {
         descripcion: espForm.descripcion.trim() || null,
         activo: espForm.activo,
       };
-      if (editingEsp) {
-        const { error: err } = await supabase
-          .from('espacios')
-          .update(payload)
-          .eq('id', editingEsp.id);
-        if (err) throw new Error(err.message);
-        mostrarToast('Espacio actualizado.');
-      } else {
-        const { error: err } = await supabase.from('espacios').insert(payload);
-        if (err) throw new Error(err.message);
-        mostrarToast('Espacio registrado.');
-      }
+      const modo = await guardarEnTablaEstructura(
+        'espacios',
+        payload,
+        editingEsp?.id ?? null,
+        `${editingEsp ? 'Editar' : 'Crear'} espacio ${payload.nombre}`,
+      );
       setEspModalOpen(false);
-      await recargar();
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Espacio guardado sin conexión (pendiente de sincronizar).'
+          : editingEsp
+            ? 'Espacio actualizado.'
+            : 'Espacio registrado.',
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Error al guardar espacio.');
     } finally {
@@ -599,24 +708,32 @@ export function EstructuraFisicaPage() {
 
   // Toggle genérico de estado activo
   const toggleActivo = async (
-    tabla:
-      | 'adscripciones'
-      | 'direcciones_departamentos'
-      | 'carreras'
-      | 'edificios'
-      | 'espacios',
+    tabla: TablaEstructura,
     id: number,
     actualActivo: boolean | null,
   ) => {
     setError(null);
     const nuevo = actualActivo === false;
-    const { error: err } = await supabase.from(tabla).update({ activo: nuevo }).eq('id', id);
-    if (err) {
-      setError(`No se pudo actualizar el estado: ${err.message}`);
-      return;
+    try {
+      const modo = await guardarEnTablaEstructura(
+        tabla,
+        { activo: nuevo },
+        id,
+        `${nuevo ? 'Activar' : 'Desactivar'} registro #${id} en ${tabla}`,
+      );
+      if (modo === 'online') await recargar();
+      mostrarToast(
+        modo === 'offline'
+          ? 'Cambio de estado guardado sin conexión (pendiente de sincronizar).'
+          : nuevo
+            ? 'Registro activado.'
+            : 'Registro desactivado.',
+      );
+    } catch (err) {
+      setError(
+        `No se pudo actualizar el estado: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
-    await recargar();
-    mostrarToast(nuevo ? 'Registro activado.' : 'Registro desactivado.');
   };
 
   return (
@@ -641,6 +758,12 @@ export function EstructuraFisicaPage() {
       </div>
 
       {/* Notificaciones */}
+      {cacheInfo && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          Mostrando copia local de estructura física (guardada: {formatearFechaCache(cacheInfo)}).
+        </div>
+      )}
+
       {toast && (
         <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           <CheckCircle2 className="h-4 w-4 shrink-0" />

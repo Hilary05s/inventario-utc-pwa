@@ -286,7 +286,7 @@ export function InventarioPage() {
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
           <WifiOff className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <p className="font-semibold">Trabajando con copia local (IndexedDB)</p>
+            <p className="font-semibold">Trabajando con copia local</p>
             <p className="mt-0.5 text-amber-800">
               Última sincronización: {formatearFechaHora(datos.cacheActualizadoEn)}. Puedes
               consultar, registrar y editar bienes; se subirán automáticamente al volver internet.

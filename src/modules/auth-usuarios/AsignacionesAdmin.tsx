@@ -15,6 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '../../config/supabase';
+import {
+  encolarOperacionOffline,
+  esErrorDeRed,
+  estaSinConexion,
+  formatearFechaCache,
+  guardarCacheLocal,
+  leerCacheLocal,
+} from './offlineHelper';
 import { useAuth } from './useAuth';
 import {
   esAdministrador,
@@ -39,6 +47,16 @@ interface ResponsableConUsuario extends ResponsableEspacioRow {
   } | null;
 }
 
+interface AsignacionesCacheSnapshot {
+  mappedUsers: UsuarioConRol[];
+  edificiosList: EdificioRow[];
+  espaciosList: EspacioRow[];
+  ueList: UsuarioEdificioRow[];
+  mappedResp: ResponsableConUsuario[];
+}
+
+const CACHE_KEY_ASIGNACIONES = 'asignaciones_modulo_snapshot';
+
 function getTodayISO(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -55,6 +73,7 @@ export function AsignacionesAdmin() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [cacheInfo, setCacheInfo] = useState<string | null>(null);
 
   // Datos base
   const [usuarios, setUsuarios] = useState<UsuarioConRol[]>([]);
@@ -84,58 +103,80 @@ export function AsignacionesAdmin() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const fetchTodo = useCallback(async () => {
-    const [usersRes, edifRes, espRes, ueRes, respRes] = await Promise.all([
-      supabase
-        .from('usuarios')
-        .select('*, roles(*)')
-        .neq('activo', false)
-        .order('apellidos', { ascending: true }),
-      supabase
-        .from('edificios')
-        .select('*')
-        .neq('activo', false)
-        .order('nombre', { ascending: true }),
-      supabase
-        .from('espacios')
-        .select('*')
-        .neq('activo', false)
-        .order('nombre', { ascending: true }),
-      supabase.from('usuarios_edificios').select('*'),
-      supabase
-        .from('responsables_espacio')
-        .select('*, usuarios(id, nombre, apellidos, email)')
-        .neq('activo', false)
-        .order('fecha_inicio', { ascending: false }),
-    ]);
+  const fetchTodo = useCallback(async (): Promise<
+    AsignacionesCacheSnapshot & { desdeCache: boolean; actualizadoEn: string | null }
+  > => {
+    if (estaSinConexion()) {
+      const cached = await leerCacheLocal<AsignacionesCacheSnapshot>(CACHE_KEY_ASIGNACIONES);
+      if (cached) {
+        return { ...cached.datos, desdeCache: true, actualizadoEn: cached.actualizadoEn };
+      }
+      throw new Error('Sin conexión y sin copia local guardada de asignaciones.');
+    }
 
-    if (usersRes.error) throw new Error(usersRes.error.message);
-    if (edifRes.error) throw new Error(edifRes.error.message);
-    if (espRes.error) throw new Error(espRes.error.message);
-    if (ueRes.error) throw new Error(ueRes.error.message);
-    if (respRes.error) throw new Error(respRes.error.message);
+    try {
+      const [usersRes, edifRes, espRes, ueRes, respRes] = await Promise.all([
+        supabase
+          .from('usuarios')
+          .select('*, roles(*)')
+          .neq('activo', false)
+          .order('apellidos', { ascending: true }),
+        supabase
+          .from('edificios')
+          .select('*')
+          .neq('activo', false)
+          .order('nombre', { ascending: true }),
+        supabase
+          .from('espacios')
+          .select('*')
+          .neq('activo', false)
+          .order('nombre', { ascending: true }),
+        supabase.from('usuarios_edificios').select('*'),
+        supabase
+          .from('responsables_espacio')
+          .select('*, usuarios(id, nombre, apellidos, email)')
+          .neq('activo', false)
+          .order('fecha_inicio', { ascending: false }),
+      ]);
 
-    const mappedUsers: UsuarioConRol[] = (usersRes.data ?? []).map((u) => {
-      const rolObj = Array.isArray(u.roles) ? u.roles[0] : u.roles;
-      const { roles: _ignored, ...rest } = u;
-      void _ignored;
-      return { ...rest, rol: rolObj ?? null };
-    });
+      if (usersRes.error) throw new Error(usersRes.error.message);
+      if (edifRes.error) throw new Error(edifRes.error.message);
+      if (espRes.error) throw new Error(espRes.error.message);
+      if (ueRes.error) throw new Error(ueRes.error.message);
+      if (respRes.error) throw new Error(respRes.error.message);
 
-    const mappedResp: ResponsableConUsuario[] = (respRes.data ?? []).map((r) => {
-      const usr = Array.isArray(r.usuarios) ? r.usuarios[0] : r.usuarios;
-      const { usuarios: _ignored, ...rest } = r;
-      void _ignored;
-      return { ...rest, usuario: usr ?? null };
-    });
+      const mappedUsers: UsuarioConRol[] = (usersRes.data ?? []).map((u) => {
+        const rolObj = Array.isArray(u.roles) ? u.roles[0] : u.roles;
+        const { roles: _ignored, ...rest } = u;
+        void _ignored;
+        return { ...rest, rol: rolObj ?? null };
+      });
 
-    return {
-      mappedUsers,
-      edificiosList: edifRes.data ?? [],
-      espaciosList: espRes.data ?? [],
-      ueList: ueRes.data ?? [],
-      mappedResp,
-    };
+      const mappedResp: ResponsableConUsuario[] = (respRes.data ?? []).map((r) => {
+        const usr = Array.isArray(r.usuarios) ? r.usuarios[0] : r.usuarios;
+        const { usuarios: _ignored, ...rest } = r;
+        void _ignored;
+        return { ...rest, usuario: usr ?? null };
+      });
+
+      const snapshot: AsignacionesCacheSnapshot = {
+        mappedUsers,
+        edificiosList: edifRes.data ?? [],
+        espaciosList: espRes.data ?? [],
+        ueList: ueRes.data ?? [],
+        mappedResp,
+      };
+      const actualizadoEn = await guardarCacheLocal(CACHE_KEY_ASIGNACIONES, snapshot);
+      return { ...snapshot, desdeCache: false, actualizadoEn };
+    } catch (err) {
+      if (esErrorDeRed(err)) {
+        const cached = await leerCacheLocal<AsignacionesCacheSnapshot>(CACHE_KEY_ASIGNACIONES);
+        if (cached) {
+          return { ...cached.datos, desdeCache: true, actualizadoEn: cached.actualizadoEn };
+        }
+      }
+      throw err;
+    }
   }, []);
 
   const cargarTodo = useCallback(async () => {
@@ -148,6 +189,7 @@ export function AsignacionesAdmin() {
       setEspacios(data.espaciosList);
       setUsuariosEdificios(data.ueList);
       setResponsables(data.mappedResp);
+      setCacheInfo(data.desdeCache ? data.actualizadoEn : null);
       if (selectedGestorId) {
         setEdificiosMarcados(
           new Set(
@@ -174,6 +216,7 @@ export function AsignacionesAdmin() {
         setEspacios(data.espaciosList);
         setUsuariosEdificios(data.ueList);
         setResponsables(data.mappedResp);
+        setCacheInfo(data.desdeCache ? data.actualizadoEn : null);
         setError(null);
       })
       .catch((err: unknown) => {
@@ -258,6 +301,60 @@ export function AsignacionesAdmin() {
         }
       }
 
+      if (estaSinConexion()) {
+        for (const item of paraInsertar) {
+          await encolarOperacionOffline({
+            tabla: 'usuarios_edificios',
+            accion: 'INSERT',
+            payload: item,
+            resumen: `Asignar edificio #${item.edificio_id} a usuario #${item.usuario_id}`,
+          });
+        }
+        for (const id of idsParaActivar) {
+          await encolarOperacionOffline({
+            tabla: 'usuarios_edificios',
+            accion: 'UPDATE',
+            targetId: id,
+            payload: { activo: true },
+            resumen: `Reactivar asignación de edificio #${id}`,
+          });
+        }
+        for (const id of idsParaDesactivar) {
+          await encolarOperacionOffline({
+            tabla: 'usuarios_edificios',
+            accion: 'UPDATE',
+            targetId: id,
+            payload: { activo: false },
+            resumen: `Desactivar asignación de edificio #${id}`,
+          });
+        }
+
+        const nextUe: UsuarioEdificioRow[] = [
+          ...usuariosEdificios.map((ue) => {
+            if (idsParaActivar.includes(ue.id)) return { ...ue, activo: true };
+            if (idsParaDesactivar.includes(ue.id)) return { ...ue, activo: false };
+            return ue;
+          }),
+          ...paraInsertar.map((item, idx) => ({
+            id: -(Date.now() + idx),
+            usuario_id: item.usuario_id,
+            edificio_id: item.edificio_id,
+            activo: true,
+            fecha_hora_registro: new Date().toISOString(),
+          })),
+        ];
+        setUsuariosEdificios(nextUe);
+        await guardarCacheLocal(CACHE_KEY_ASIGNACIONES, {
+          mappedUsers: usuarios,
+          edificiosList: edificios,
+          espaciosList: espacios,
+          ueList: nextUe,
+          mappedResp: responsables,
+        });
+        mostrarToast('Alcance de edificios guardado sin conexión (pendiente de sincronizar).');
+        return;
+      }
+
       if (paraInsertar.length > 0) {
         const { error: insErr } = await supabase.from('usuarios_edificios').insert(paraInsertar);
         if (insErr) throw new Error(insErr.message);
@@ -324,14 +421,46 @@ export function AsignacionesAdmin() {
     setSavingResponsable(true);
     setError(null);
     try {
-      const { error: insErr } = await supabase.from('responsables_espacio').insert({
+      const payload = {
         espacio_id: modalEspacio.id,
         usuario_id: Number(profesorAsignarId),
         rol_en_espacio: rolEnEspacio,
         fecha_inicio: fechaInicio,
         fecha_fin: fechaFin || null,
         activo: true,
-      });
+      };
+
+      if (estaSinConexion()) {
+        await encolarOperacionOffline({
+          tabla: 'responsables_espacio',
+          accion: 'INSERT',
+          payload,
+          resumen: `Asignar responsable a ${modalEspacio.nombre}`,
+        });
+        const prof = usuarios.find((u) => u.id === payload.usuario_id);
+        const tempResp: ResponsableConUsuario = {
+          id: -Date.now(),
+          ...payload,
+          fecha_hora_registro: new Date().toISOString(),
+          usuario: prof
+            ? { id: prof.id, nombre: prof.nombre, apellidos: prof.apellidos, email: prof.email }
+            : null,
+        };
+        const nextResp = [tempResp, ...responsables];
+        setResponsables(nextResp);
+        await guardarCacheLocal(CACHE_KEY_ASIGNACIONES, {
+          mappedUsers: usuarios,
+          edificiosList: edificios,
+          espaciosList: espacios,
+          ueList: usuariosEdificios,
+          mappedResp: nextResp,
+        });
+        setModalEspacio(null);
+        mostrarToast('Responsable guardado sin conexión (pendiente de sincronizar).');
+        return;
+      }
+
+      const { error: insErr } = await supabase.from('responsables_espacio').insert(payload);
 
       if (insErr) throw new Error(insErr.message);
 
@@ -348,9 +477,32 @@ export function AsignacionesAdmin() {
   const handleQuitarResponsable = async (asignacionId: number) => {
     setError(null);
     try {
+      const payload = { activo: false, fecha_fin: getTodayISO() };
+
+      if (estaSinConexion()) {
+        await encolarOperacionOffline({
+          tabla: 'responsables_espacio',
+          accion: 'UPDATE',
+          targetId: asignacionId,
+          payload,
+          resumen: `Finalizar asignación de responsable #${asignacionId}`,
+        });
+        const nextResp = responsables.filter((r) => r.id !== asignacionId);
+        setResponsables(nextResp);
+        await guardarCacheLocal(CACHE_KEY_ASIGNACIONES, {
+          mappedUsers: usuarios,
+          edificiosList: edificios,
+          espaciosList: espacios,
+          ueList: usuariosEdificios,
+          mappedResp: nextResp,
+        });
+        mostrarToast('Baja de responsable guardada sin conexión (pendiente de sincronizar).');
+        return;
+      }
+
       const { error: updErr } = await supabase
         .from('responsables_espacio')
-        .update({ activo: false, fecha_fin: getTodayISO() })
+        .update(payload)
         .eq('id', asignacionId);
 
       if (updErr) throw new Error(updErr.message);
@@ -386,6 +538,12 @@ export function AsignacionesAdmin() {
       </div>
 
       {/* Notificaciones */}
+      {cacheInfo && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          Mostrando copia local de asignaciones (guardada: {formatearFechaCache(cacheInfo)}).
+        </div>
+      )}
+
       {toast && (
         <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
